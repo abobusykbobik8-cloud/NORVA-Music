@@ -33,6 +33,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
+        if (!inputBuffer.hasRemaining()) return
         val requested = gains
         val channels = inputAudioFormat.channelCount
         if (requested != applied) {
