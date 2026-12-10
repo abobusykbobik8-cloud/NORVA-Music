@@ -57,10 +57,14 @@ class PlaybackService : MediaSessionService() {
             setWakeMode(C.WAKE_MODE_LOCAL)
             addListener(object : Player.Listener {
                 override fun onAudioSessionIdChanged(audioSessionId: Int) = attachEffects(audioSessionId)
+                override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                    val online = mediaItem?.mediaId?.let(OnlineCatalog::streamUri) != null
+                    player.setWakeMode(if (online) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
+                }
                 override fun onEvents(player: Player, events: Player.Events) {
                     if (!player.isPlaying) return
                     val id = player.currentMediaItem?.mediaId ?: return
-                    if (id == lastPlayed) return
+                    if (id == lastPlayed || OnlineCatalog.streamUri(id) != null) return
                     lastPlayed = id
                     serviceScope.launch {
                         LibraryDatabase.get(this@PlaybackService).library().played(Played(id, System.currentTimeMillis()))
@@ -96,8 +100,11 @@ class PlaybackService : MediaSessionService() {
         override fun onAddMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo,
             mediaItems: List<androidx.media3.common.MediaItem>): ListenableFuture<List<androidx.media3.common.MediaItem>> {
             if (controller.packageName != packageName) return super.onAddMediaItems(session, controller, mediaItems)
-            return Futures.immediateFuture(mediaItems.filter { android.net.Uri.parse(it.mediaId).scheme == "content" }
-                .map { it.buildUpon().setUri(it.mediaId).build() })
+            return Futures.immediateFuture(mediaItems.mapNotNull { item ->
+                val uri = OnlineCatalog.streamUri(item.mediaId)
+                    ?: android.net.Uri.parse(item.mediaId).takeIf { it.scheme == "content" }
+                uri?.let { item.buildUpon().setUri(it).build() }
+            })
         }
 
         override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,

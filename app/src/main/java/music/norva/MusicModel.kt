@@ -26,7 +26,9 @@ data class Playback(
     val repeat: Int = Player.REPEAT_MODE_OFF,
     val duration: Long = 0,
     val index: Int = 0,
-    val queueSize: Int = 0
+    val queueSize: Int = 0,
+    val artworkUri: String? = null,
+    val buffering: Boolean = false
 )
 
 class MusicModel(private val app: Application) : AndroidViewModel(app) {
@@ -41,6 +43,7 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
     val playlists = dao.playlists().stateIn(viewModelScope, sharing, emptyList())
     val playlistTracks = dao.playlistTracks().stateIn(viewModelScope, sharing, emptyList())
     val playback = MutableStateFlow(Playback())
+    val online = MutableStateFlow(OnlineResults())
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val busy = MutableStateFlow(false)
     val deadline = MutableStateFlow(0L)
@@ -51,6 +54,7 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
     private val future = MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync()
     private var controller: MediaController? = null
     private var playRequest: Job? = null
+    private var searchRequest: Job? = null
 
     init {
         future.addListener({
@@ -59,7 +63,9 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
                 player.addListener(object : Player.Listener {
                     override fun onEvents(player: Player, events: Player.Events) = publish(player)
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                        messages.tryEmit("Не удалось воспроизвести файл")
+                        val isOnline = player.currentMediaItem?.mediaId?.let(OnlineCatalog::streamUri) != null
+                        messages.tryEmit(if (isOnline) "Поток Audius недоступен. Проверьте интернет или выберите другой трек."
+                            else "Не удалось воспроизвести файл")
                     }
                 })
                 publish(player)
@@ -74,7 +80,8 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
         playback.value = Playback(player.currentMediaItem?.mediaId,
             player.mediaMetadata.title?.toString().orEmpty(), player.mediaMetadata.artist?.toString().orEmpty(),
             player.isPlaying, player.shuffleModeEnabled, player.repeatMode, player.duration.coerceAtLeast(0),
-            player.currentMediaItemIndex, player.mediaItemCount)
+            player.currentMediaItemIndex, player.mediaItemCount, player.mediaMetadata.artworkUri?.toString(),
+            player.playbackState == Player.STATE_BUFFERING && player.playWhenReady)
     }
 
     fun scan() = operation { library.refresh() }
@@ -108,6 +115,35 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
             player.prepare()
             player.play()
         }
+    }
+
+    fun searchOnline(input: String) {
+        val query = input.trim().take(120)
+        searchRequest?.cancel()
+        if (query.isBlank()) {
+            online.value = OnlineResults()
+            return
+        }
+        online.value = OnlineResults(query = query, loading = true)
+        searchRequest = viewModelScope.launch {
+            try {
+                online.value = OnlineResults(query = query, tracks = OnlineCatalog.search(query))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                online.value = OnlineResults(query = query, failed = true)
+            }
+        }
+    }
+
+    fun stream(track: OnlineTrack, queue: List<OnlineTrack>) {
+        val player = controller ?: return
+        val index = queue.indexOfFirst { it.id == track.id }
+        if (index < 0) return
+        playRequest?.cancel()
+        player.setMediaItems(queue.map(OnlineTrack::mediaItem), index, 0)
+        player.prepare()
+        player.play()
     }
 
     fun toggle() {

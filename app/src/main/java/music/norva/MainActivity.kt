@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -47,6 +49,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -91,7 +94,8 @@ private fun Norva(model: MusicModel) {
     val busy by model.busy.collectAsStateWithLifecycle()
     val ready by model.ready.collectAsStateWithLifecycle()
     val current = remember(playback.id, tracks) { tracks.find { it.uri == playback.id } }
-    val cover = rememberCover(playback.id)
+    val online by model.online.collectAsStateWithLifecycle()
+    val cover = rememberCover(playback.id, playback.artworkUri)
     var theme by rememberSaveable { mutableIntStateOf(model.prefs.getInt("theme", 0).coerceIn(0, 2)) }
     var motion by rememberSaveable { mutableStateOf(model.prefs.getBoolean("motion", true)) }
     var visualizer by rememberSaveable { mutableStateOf(model.prefs.getBoolean("visualizer", true)) }
@@ -99,6 +103,8 @@ private fun Norva(model: MusicModel) {
     var openPlayer by rememberSaveable { mutableStateOf(false) }
     var collection by rememberSaveable { mutableLongStateOf(-1) }
     var query by rememberSaveable { mutableStateOf("") }
+    var onlineSearch by rememberSaveable { mutableStateOf(false) }
+    var onlineQuery by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableIntStateOf(0) }
     var granted by remember { mutableStateOf(context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) }
     var selected by remember { mutableStateOf<Track?>(null) }
@@ -172,6 +178,7 @@ private fun Norva(model: MusicModel) {
                                 if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                                 when (screen) {
                                     0 -> {
+                                        item { CoverBanner { tab = 1; onlineSearch = true } }
                                         item {
                                             LibraryHero(tracks.size, granted, { folderPicker.launch(null) }) {
                                                 if (granted) model.scan() else permissionPicker.launch(permission)
@@ -183,26 +190,36 @@ private fun Norva(model: MusicModel) {
                                     }
                                     1 -> {
                                         item {
-                                            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                                                leadingIcon = { Icon(Icons.Default.Search, null) }, label = { Text("Название, альбом или исполнитель") },
-                                                shape = panel)
-                                        }
-                                        item {
-                                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                                listOf("Треки", "Альбомы", "Исполнители").forEachIndexed { i, label ->
-                                                    FilterChip(filter == i, { filter = i }, { Text(label) })
-                                                }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                FilterChip(!onlineSearch, { onlineSearch = false }, { Text("На телефоне") })
+                                                FilterChip(onlineSearch, { onlineSearch = true }, { Text("Онлайн") })
                                             }
                                         }
-                                        val term = query.trim()
-                                        val matches = if (filter == 0) tracks.filter {
-                                            listOf(it.title, it.artist, it.album).any { value -> value.contains(term, true) }
-                                        } else tracks.filter { (if (filter == 1) it.album else it.artist).contains(term, true) }
-                                        if (matches.isEmpty()) item { Empty("Треки не найдены", "Попробуйте изменить запрос или добавить музыку.") }
-                                        if (filter == 0) songRows(matches, favorites, playback.id, ready, model, { selected = it })
-                                        else matches.groupBy { if (filter == 1) it.album else it.artist }.toSortedMap().forEach { (name, group) ->
-                                            item { Section(name) }
-                                            songRows(group, favorites, playback.id, ready, model, { selected = it })
+                                        if (onlineSearch) {
+                                            onlineRows(onlineQuery, { onlineQuery = it }, online, playback.id, ready, model)
+                                        } else {
+                                            item {
+                                                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+                                                    leadingIcon = { Icon(Icons.Default.Search, null) }, label = { Text("Название, альбом или исполнитель") },
+                                                    shape = panel)
+                                            }
+                                            item {
+                                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                                    listOf("Треки", "Альбомы", "Исполнители").forEachIndexed { i, label ->
+                                                        FilterChip(filter == i, { filter = i }, { Text(label) })
+                                                    }
+                                                }
+                                            }
+                                            val term = query.trim()
+                                            val matches = if (filter == 0) tracks.filter {
+                                                listOf(it.title, it.artist, it.album).any { value -> value.contains(term, true) }
+                                            } else tracks.filter { (if (filter == 1) it.album else it.artist).contains(term, true) }
+                                            if (matches.isEmpty()) item { Empty("Треки не найдены", "Попробуйте изменить запрос или добавить музыку.") }
+                                            if (filter == 0) songRows(matches, favorites, playback.id, ready, model, { selected = it })
+                                            else matches.groupBy { if (filter == 1) it.album else it.artist }.toSortedMap().forEach { (name, group) ->
+                                                item { Section(name) }
+                                                songRows(group, favorites, playback.id, ready, model, { selected = it })
+                                            }
                                         }
                                     }
                                     2 -> {
@@ -306,6 +323,17 @@ private fun Brand(screen: Int) {
 }
 
 @Composable
+private fun CoverBanner(openSearch: () -> Unit) {
+    Box(Modifier.fillMaxWidth().aspectRatio(1.48f).clip(panel)) {
+        Image(androidx.compose.ui.res.painterResource(R.drawable.norva_cover), "Обложка NORVA Music с Фудзи и сакурой",
+            Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        Button(onClick = openSearch, modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)) {
+            Text("Слушать онлайн")
+        }
+    }
+}
+
+@Composable
 private fun LibraryHero(count: Int, granted: Boolean, folder: () -> Unit, scan: () -> Unit) {
     val p = LocalPalette.current
     Box(Modifier.fillMaxWidth().glass()) {
@@ -389,12 +417,65 @@ private fun androidx.compose.foundation.lazy.LazyListScope.songRows(songs: List<
     }
 }
 
+private fun androidx.compose.foundation.lazy.LazyListScope.onlineRows(
+    query: String, setQuery: (String) -> Unit, results: OnlineResults, active: String?,
+    ready: Boolean, model: MusicModel
+) {
+    item {
+        val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+        val submit: () -> Unit = {
+            model.searchOnline(query)
+            keyboard?.hide()
+        }
+        OutlinedTextField(query, { setQuery(it.take(120)) }, Modifier.fillMaxWidth(), singleLine = true,
+            leadingIcon = { Icon(Icons.Default.Search, null) }, label = { Text("Трек или исполнитель") }, shape = panel,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { submit() }))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Каталог Audius", color = LocalPalette.current.muted, fontSize = 12.sp)
+            Button(onClick = submit, enabled = query.isNotBlank()) { Text("Найти") }
+        }
+    }
+    when {
+        results.loading -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        results.failed -> item {
+            Empty("Не удалось загрузить результаты", "Проверьте интернет и повторите поиск.")
+        }
+        results.query.isBlank() -> item {
+            Empty("Поиск музыки онлайн", "Найдите трек или исполнителя в Audius и слушайте через интернет.")
+        }
+        results.tracks.isEmpty() -> item {
+            Empty("Треки не найдены", "Попробуйте другое название или имя исполнителя.")
+        }
+    }
+    items(results.tracks, key = { it.key }) { track ->
+        val p = LocalPalette.current
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = ready) { model.stream(track, results.tracks) }.padding(vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Art(rememberCover(track.key, track.artwork), Modifier.size(49.dp), small = true)
+            Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
+                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold,
+                    color = if (track.key == active) p.accent else p.text)
+                Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = p.muted, fontSize = 12.sp)
+            }
+            Text(clock(track.duration), color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(end = 4.dp))
+        }
+    }
+}
+
 @Composable
-private fun rememberCover(id: String?): Cover? {
+private fun rememberCover(id: String?, onlineArtwork: String? = null): Cover? {
     val context = LocalContext.current
-    return key(id) {
+    return key(id, onlineArtwork) {
         val cover by produceState<Cover?>(null) {
-            value = id?.let { Artwork.load(context, it) }
+            value = when {
+                id == null -> null
+                onlineArtwork != null -> Artwork.loadOnline(id, onlineArtwork)
+                id.startsWith("audius:") -> null
+                else -> Artwork.load(context, id)
+            }
         }
         cover
     }
@@ -407,8 +488,10 @@ private fun Art(cover: Cover?, modifier: Modifier, small: Boolean = false) {
         .background(Brush.linearGradient(listOf(p.surface, lerp(p.surface, p.accent, .30f)))),
         contentAlignment = Alignment.Center) {
         if (cover != null) Image(cover.bitmap.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Image(androidx.compose.ui.res.painterResource(R.drawable.norva), null,
-            Modifier.fillMaxSize(if (small) .80f else .46f).clip(RoundedCornerShape(if (small) 8.dp else 32.dp)))
+        else if (small) Image(androidx.compose.ui.res.painterResource(R.drawable.norva), null,
+            Modifier.fillMaxSize(.80f).clip(RoundedCornerShape(8.dp)))
+        else Image(androidx.compose.ui.res.painterResource(R.drawable.norva_cover), null,
+            Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }
 
@@ -422,8 +505,9 @@ private fun MiniPlayer(playback: Playback, cover: Cover?, model: MusicModel, ope
             Text(playback.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = p.text, fontWeight = FontWeight.Bold)
             Text(playback.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = p.muted, fontSize = 12.sp)
         }
-        IconButton(onClick = model::toggle, modifier = Modifier.semanticsLabel(if (playback.playing) "Пауза" else "Воспроизвести")) {
-            Text(if (playback.playing) "Ⅱ" else "▶", fontSize = 23.sp, color = p.accent)
+        IconButton(onClick = model::toggle, modifier = Modifier.semanticsLabel(playbackAction(playback))) {
+            if (playback.buffering) CircularProgressIndicator(Modifier.size(21.dp), strokeWidth = 2.dp)
+            else Text(if (playback.playing) "Ⅱ" else "▶", fontSize = 23.sp, color = p.accent)
         }
         IconButton(onClick = model::next, enabled = playback.queueSize > 1, modifier = Modifier.semanticsLabel("Следующий трек")) { Text("▸▸", color = p.text, fontSize = 19.sp) }
     }
@@ -434,6 +518,7 @@ private fun PlayerScreen(playback: Playback, track: Track?, cover: Cover?, model
     motion: Boolean, visualizer: Boolean, favorite: Boolean, close: () -> Unit) {
     val p = LocalPalette.current
     val context = LocalContext.current
+    val online = playback.id?.startsWith("audius:") == true
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val foreground by lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     val position by produceState(model.position(), playback.id, playback.playing, foreground) {
@@ -468,13 +553,13 @@ private fun PlayerScreen(playback: Playback, track: Track?, cover: Cover?, model
                 IconButton(onClick = close) { Icon(Icons.Default.ArrowBack, "Свернуть плеер", tint = p.text) }
                 Column(Modifier.weight(1f).padding(start = 4.dp)) {
                     Text("СЕЙЧАС ИГРАЕТ", color = p.accent, fontSize = 11.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
-                    Text(track?.album ?: "NORVA Music", color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (online) "Audius · Онлайн" else track?.album ?: "NORVA Music", color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                TextButton(onClick = { showLyrics = !showLyrics }) { Text(if (showLyrics) "Обложка" else "Текст") }
+                if (!online) TextButton(onClick = { showLyrics = !showLyrics }) { Text(if (showLyrics) "Обложка" else "Текст") }
             }
         }
         item {
-            if (showLyrics) {
+            if (showLyrics && !online) {
                 Column(Modifier.fillMaxWidth().height(315.dp).glass().padding(15.dp)) {
                     if (lyrics.isEmpty()) {
                         Section("Текст песни")
@@ -512,7 +597,7 @@ private fun PlayerScreen(playback: Playback, track: Track?, cover: Cover?, model
                         fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(playback.artist, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                playback.id?.let { id ->
+                playback.id?.takeUnless { online }?.let { id ->
                     IconButton(onClick = { model.favorite(id, !favorite) }) {
                         Icon(if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                             if (favorite) "Удалить из избранного" else "Добавить в избранное", tint = if (favorite) p.accent else p.text)
@@ -537,8 +622,10 @@ private fun PlayerScreen(playback: Playback, track: Track?, cover: Cover?, model
                 Control("⤨", if (playback.shuffle) "Выключить перемешивание" else "Перемешать", playback.shuffle, model::shuffle)
                 Control("◂◂", "Предыдущий трек", false, model::previous)
                 FilledIconButton(onClick = model::toggle, modifier = Modifier.size(60.dp)) {
-                    Text(if (playback.playing) "Ⅱ" else "▶", fontSize = 24.sp,
-                        modifier = Modifier.semanticsLabel(if (playback.playing) "Пауза" else "Воспроизвести"))
+                    Box(Modifier.semanticsLabel(playbackAction(playback)), contentAlignment = Alignment.Center) {
+                        if (playback.buffering) CircularProgressIndicator(Modifier.size(24.dp), color = p.onAccent, strokeWidth = 2.dp)
+                        else Text(if (playback.playing) "Ⅱ" else "▶", fontSize = 24.sp)
+                    }
                 }
                 Control("▸▸", "Следующий трек", false, model::next)
                 Control(if (playback.repeat == PlayerRepeatOne) "↻¹" else "↻",
@@ -548,6 +635,12 @@ private fun PlayerScreen(playback: Playback, track: Track?, cover: Cover?, model
         }
         item { SleepTimer(model) }
     }
+}
+
+private fun playbackAction(playback: Playback) = when {
+    playback.buffering -> "Остановить загрузку"
+    playback.playing -> "Пауза"
+    else -> "Воспроизвести"
 }
 
 private const val PlayerRepeatOne = androidx.media3.common.Player.REPEAT_MODE_ONE

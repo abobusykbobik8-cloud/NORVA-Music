@@ -172,25 +172,58 @@ object Artwork {
                 retriever.setDataSource(context, Uri.parse(uri))
                 retriever.embeddedPicture
             } ?: return@withContext null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
-            val sample = Integer.highestOneBit((maxOf(bounds.outWidth, bounds.outHeight) / 720).coerceAtLeast(1))
-            val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size,
-                BitmapFactory.Options().apply { inSampleSize = sample }) ?: return@withContext null
-            val preview = Bitmap.createScaledBitmap(bitmap, 1, 1, true)
-            val color = preview.getPixel(0, 0).takeIf { Color.alpha(it) > 0 } ?: 0xff264638.toInt()
-            if (preview !== bitmap) preview.recycle()
-            val jpeg = java.io.ByteArrayOutputStream().use { stream ->
-                val scale = minOf(1f, 256f / maxOf(bitmap.width, bitmap.height))
-                val thumbnail = Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1),
-                    (bitmap.height * scale).toInt().coerceAtLeast(1), true)
-                thumbnail.compress(Bitmap.CompressFormat.JPEG, 78, stream)
-                if (thumbnail !== bitmap) thumbnail.recycle()
-                stream.toByteArray()
-            }
-            Cover(bitmap, color, jpeg).also { cache.put(uri, it) }
+            decode(raw)?.also { cache.put(uri, it) }
         }.getOrNull()
     }
+
+    suspend fun loadOnline(key: String, uri: String): Cover? = withContext(Dispatchers.IO) {
+        cache.get(key) ?: runCatching {
+            if (Uri.parse(uri).scheme != "https") return@withContext null
+            val connection = (java.net.URL(uri).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 5_000
+                readTimeout = 8_000
+            }
+            try {
+                if (connection.responseCode != java.net.HttpURLConnection.HTTP_OK) return@withContext null
+                val raw = connection.inputStream.use { input ->
+                    val result = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (result.size() + count > 2 * 1024 * 1024) return@withContext null
+                        result.write(buffer, 0, count)
+                    }
+                    result.toByteArray()
+                }
+                decode(raw)?.also { cache.put(key, it) }
+            } finally {
+                connection.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun decode(raw: ByteArray): Cover? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+        if (bounds.outWidth !in 1..16000 || bounds.outHeight !in 1..16000) return null
+        val sample = Integer.highestOneBit((maxOf(bounds.outWidth, bounds.outHeight) / 720).coerceAtLeast(1))
+        val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size,
+            BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val preview = Bitmap.createScaledBitmap(bitmap, 1, 1, true)
+        val color = preview.getPixel(0, 0).takeIf { Color.alpha(it) > 0 } ?: 0xff264638.toInt()
+        if (preview !== bitmap) preview.recycle()
+        val jpeg = java.io.ByteArrayOutputStream().use { stream ->
+            val scale = minOf(1f, 256f / maxOf(bitmap.width, bitmap.height))
+            val thumbnail = Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1), true)
+            thumbnail.compress(Bitmap.CompressFormat.JPEG, 78, stream)
+            if (thumbnail !== bitmap) thumbnail.recycle()
+            stream.toByteArray()
+        }
+        return Cover(bitmap, color, jpeg)
+    }
+
 }
 
 data class Lyric(val time: Long, val text: String)
