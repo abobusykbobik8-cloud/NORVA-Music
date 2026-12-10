@@ -28,6 +28,8 @@
 <img src="docs/screenshots/glass.png" width="270" alt="NORVA Music с цветной обводкой и стеклянными панелями">
 <img src="docs/screenshots/catalogue.png" width="270" alt="Результаты поиска Audius и Apple Music">
 <img src="docs/screenshots/downloads.png" width="270" alt="Сохранённый для офлайн-воспроизведения трек">
+<img src="docs/screenshots/codec.png" width="270" alt="Воспроизведение скачанного MP3 и параметры кодека">
+<img src="docs/screenshots/equalizer.png" width="270" alt="Пятичастотный эквалайзер и усиление басов в плеере">
 
 ## Сборка
 
