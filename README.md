@@ -23,7 +23,11 @@
 
 ## Скриншоты
 
+Снято на Android 15. На эмуляторе проверены поиск и поток Audius, воспроизведение локального файла без интернета и продолжение воспроизведения после сворачивания приложения.
+
 <img src="docs/screenshots/library.png" width="270" alt="Главный экран NORVA Music на Android 15">
+<img src="docs/screenshots/online-search.png" width="270" alt="Результаты поиска музыки в Audius">
+<img src="docs/screenshots/online-player.png" width="270" alt="Воспроизведение онлайн-трека в NORVA Music">
 
 ## Сборка
 
