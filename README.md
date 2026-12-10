@@ -21,6 +21,10 @@
 
 Минимальная версия Android — 10 (API 29). Приложение использует стандартные механизмы Android для Bluetooth, медиаконтролов и фонового воспроизведения. Совместимость с физическими устройствами на Realme UI 7 и Android 17 требует проверки на этих устройствах.
 
+## Скриншоты
+
+<img src="docs/screenshots/library.png" width="270" alt="Главный экран NORVA Music на Android 15">
+
 ## Сборка
 
 Нужны JDK 17 и Android SDK Platform 35.
