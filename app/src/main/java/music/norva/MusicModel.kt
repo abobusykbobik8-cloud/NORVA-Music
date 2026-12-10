@@ -28,7 +28,8 @@ data class Playback(
     val index: Int = 0,
     val queueSize: Int = 0,
     val artworkUri: String? = null,
-    val buffering: Boolean = false
+    val buffering: Boolean = false,
+    val format: String = ""
 )
 
 class MusicModel(private val app: Application) : AndroidViewModel(app) {
@@ -47,8 +48,8 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val busy = MutableStateFlow(false)
     val deadline = MutableStateFlow(0L)
-    val equalizerAvailable = MutableStateFlow<Boolean?>(null)
-    val bassAvailable = MutableStateFlow<Boolean?>(null)
+    private val storage = TrackDownloads(app)
+    val downloading = MutableStateFlow<Map<String, Int>>(emptyMap())
     val ready = MutableStateFlow(false)
     private val executor = Executor { app.mainExecutor.execute(it) }
     private val future = MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync()
@@ -81,7 +82,7 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
             player.mediaMetadata.title?.toString().orEmpty(), player.mediaMetadata.artist?.toString().orEmpty(),
             player.isPlaying, player.shuffleModeEnabled, player.repeatMode, player.duration.coerceAtLeast(0),
             player.currentMediaItemIndex, player.mediaItemCount, player.mediaMetadata.artworkUri?.toString(),
-            player.playbackState == Player.STATE_BUFFERING && player.playWhenReady)
+            player.playbackState == Player.STATE_BUFFERING && player.playWhenReady, audioFormat(player))
     }
 
     fun scan() = operation { library.refresh() }
@@ -127,7 +128,7 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
         online.value = OnlineResults(query = query, loading = true)
         searchRequest = viewModelScope.launch {
             try {
-                online.value = OnlineResults(query = query, tracks = OnlineCatalog.search(query))
+                online.value = OnlineCatalog.search(query)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -138,12 +139,51 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
 
     fun stream(track: OnlineTrack, queue: List<OnlineTrack>) {
         val player = controller ?: return
-        val index = queue.indexOfFirst { it.id == track.id }
+        val streams = queue.filter { it.external == null }
+        val index = streams.indexOfFirst { it.key == track.key }
         if (index < 0) return
         playRequest?.cancel()
-        player.setMediaItems(queue.map(OnlineTrack::mediaItem), index, 0)
+        player.setMediaItems(streams.map(OnlineTrack::mediaItem), index, 0)
         player.prepare()
         player.play()
+    }
+
+    private fun audioFormat(player: Player): String {
+        val group = player.currentTracks.groups.firstOrNull { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO && it.isSelected }
+            ?: return ""
+        val index = (0 until group.length).firstOrNull(group::isTrackSelected) ?: return ""
+        val format = group.getTrackFormat(index)
+        val codec = when (format.sampleMimeType) {
+            "audio/mpeg" -> "MP3"
+            "audio/mp4a-latm" -> "AAC"
+            "audio/flac" -> "FLAC"
+            "audio/raw" -> "PCM"
+            "audio/vorbis" -> "Vorbis"
+            "audio/opus" -> "Opus"
+            else -> format.codecs ?: format.sampleMimeType.orEmpty().substringAfter('/')
+        }
+        return listOfNotNull(
+            codec.takeIf { it.isNotBlank() },
+            format.sampleRate.takeIf { it > 0 }?.let { "$it Гц" },
+            format.channelCount.takeIf { it > 0 }?.let { "$it кан." }
+        ).joinToString(" · ")
+    }
+
+    fun download(track: OnlineTrack) {
+        if (!track.downloadable || track.external != null || track.key in downloading.value) return
+        downloading.update { it + (track.key to -1) }
+        viewModelScope.launch {
+            try {
+                storage.save(track) { percent -> downloading.update { it + (track.key to percent) } }
+                messages.tryEmit("Трек сохранён в «Скачанное»")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                messages.tryEmit("Audius не отдал файл. Повторите попытку или проверьте доступность загрузки.")
+            } finally {
+                downloading.update { it - track.key }
+            }
+        }
     }
 
     fun toggle() {
@@ -176,10 +216,7 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
         command(SLEEP, args) { deadline.value = it.getLong("deadline") }
     }
 
-    fun updateEffects() = command(EFFECTS, Bundle.EMPTY) {
-        equalizerAvailable.value = it.getBoolean("equalizer")
-        bassAvailable.value = it.getBoolean("bass")
-    }
+    fun updateEffects() = command(EFFECTS, Bundle.EMPTY) {}
 
     private fun command(name: String, args: Bundle, result: (Bundle) -> Unit) {
         val response = controller?.sendCustomCommand(SessionCommand(name, Bundle.EMPTY), args) ?: return

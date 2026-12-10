@@ -76,9 +76,10 @@ private val themes = listOf(
     Palette(Color(0xff081a12), Color(0xff143c2a), Color(0xffeffff3), Color(0xffa5c5b0), Color(0xff7af4ad), Color(0xff09321d))
 )
 private val LocalPalette = staticCompositionLocalOf { themes.first() }
+private val LocalRgb = staticCompositionLocalOf { true }
 private val panel = RoundedCornerShape(24.dp)
-private val tabs = listOf("Музыка", "Поиск", "Коллекция", "Настройки")
-private val tabIcons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.Favorite, Icons.Default.Settings)
+private val tabs = listOf("Музыка", "Поиск", "Коллекция", "Настройки", "Скачанное")
+private val tabIcons = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.Favorite, Icons.Default.Settings, Icons.Default.KeyboardArrowDown)
 private val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
     else Manifest.permission.READ_EXTERNAL_STORAGE
 
@@ -95,6 +96,10 @@ private fun Norva(model: MusicModel) {
     val ready by model.ready.collectAsStateWithLifecycle()
     val current = remember(playback.id, tracks) { tracks.find { it.uri == playback.id } }
     val online by model.online.collectAsStateWithLifecycle()
+    val downloading by model.downloading.collectAsStateWithLifecycle()
+    val downloads = remember(tracks) { tracks.filter { it.folder == DOWNLOAD_FOLDER } }
+    val savedIds = remember(downloads) { downloads.map { it.file.removeSuffix(".audio") }.toSet() }
+    var rgb by rememberSaveable { mutableStateOf(model.prefs.getBoolean("rgb", true)) }
     val cover = rememberCover(playback.id, playback.artworkUri)
     var theme by rememberSaveable { mutableIntStateOf(model.prefs.getInt("theme", 0).coerceIn(0, 2)) }
     var motion by rememberSaveable { mutableStateOf(model.prefs.getBoolean("motion", true)) }
@@ -102,10 +107,7 @@ private fun Norva(model: MusicModel) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var openPlayer by rememberSaveable { mutableStateOf(false) }
     var collection by rememberSaveable { mutableLongStateOf(-1) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var onlineSearch by rememberSaveable { mutableStateOf(false) }
     var onlineQuery by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableIntStateOf(0) }
     var granted by remember { mutableStateOf(context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) }
     var selected by remember { mutableStateOf<Track?>(null) }
     var newPlaylist by rememberSaveable { mutableStateOf(false) }
@@ -134,18 +136,23 @@ private fun Norva(model: MusicModel) {
     }
     val tint = cover?.color?.let { lerp(p.surface, Color(it), if (theme == 1) .18f else .38f) } ?: p.surface
     val animatedTint by animateColorAsState(tint, if (motion) tween(440) else snap(), label = "Цвет обложки")
-    CompositionLocalProvider(LocalPalette provides p) {
+    CompositionLocalProvider(LocalPalette provides p, LocalRgb provides rgb) {
         MaterialTheme(colorScheme = (if (theme == 1) lightColorScheme() else darkColorScheme()).copy(
             primary = p.accent, onPrimary = p.onAccent, onSurface = p.text, onSurfaceVariant = p.muted,
             background = p.bg, surface = p.surface, surfaceContainerHigh = p.surface,
             secondaryContainer = p.surface, onSecondaryContainer = p.text, outline = p.muted
         )) {
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(animatedTint, p.bg, p.bg)))) {
-                if (openPlayer && cover != null) {
-                    Image(cover.bitmap.asImageBitmap(), null, Modifier.fillMaxSize().blur(44.dp),
-                        alpha = if (theme == 1) .14f else .22f, contentScale = ContentScale.Crop)
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, p.bg))))
+                val backdrop = Modifier.fillMaxSize().blur(52.dp)
+                if (cover != null) {
+                    Image(cover.bitmap.asImageBitmap(), null, backdrop,
+                        alpha = if (theme == 1) .17f else .33f, contentScale = ContentScale.Crop)
+                } else {
+                    Image(androidx.compose.ui.res.painterResource(R.drawable.norva_cover), null, backdrop,
+                        alpha = if (theme == 1) .12f else .23f, contentScale = ContentScale.Crop)
                 }
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, p.bg.copy(alpha = .82f)))))
+                if (rgb) Spacer(Modifier.matchParentSize().padding(1.dp).border(2.dp, rgbBrush(.90f), RoundedCornerShape(29.dp)))
                 Scaffold(containerColor = Color.Transparent, snackbarHost = { SnackbarHost(snackbar) },
                     bottomBar = {
                         if (!openPlayer) Column(Modifier.navigationBarsPadding().padding(horizontal = 14.dp)) {
@@ -155,7 +162,7 @@ private fun Norva(model: MusicModel) {
                                 tabs.forEachIndexed { index, label ->
                                     val color = if (tab == index) p.accent else p.muted
                                     Column(Modifier.clip(panel).clickable { tab = index; collection = -1 }
-                                        .padding(horizontal = 8.dp, vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        .padding(horizontal = 3.dp, vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                         Icon(tabIcons[index], null, tint = color, modifier = Modifier.size(20.dp))
                                         Text(label, color = color, fontSize = 10.sp, maxLines = 1)
                                     }
@@ -163,12 +170,12 @@ private fun Norva(model: MusicModel) {
                             }
                         }
                     }) { padding ->
-                    AnimatedContent(if (openPlayer) 4 else tab, modifier = Modifier.padding(padding),
+                    AnimatedContent(if (openPlayer) 5 else tab, modifier = Modifier.padding(padding),
                         transitionSpec = {
                             if (motion) androidx.compose.animation.fadeIn(tween(190)) togetherWith androidx.compose.animation.fadeOut(tween(120))
                             else androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
                         }, label = "Экран") { screen ->
-                        if (screen == 4) {
+                        if (screen == 5) {
                             PlayerScreen(playback, current, cover, model, motion, visualizer, playback.id in favorites,
                                 close = { openPlayer = false })
                         } else {
@@ -178,7 +185,7 @@ private fun Norva(model: MusicModel) {
                                 if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                                 when (screen) {
                                     0 -> {
-                                        item { CoverBanner { tab = 1; onlineSearch = true } }
+                                        item { CoverBanner { tab = 1 } }
                                         item {
                                             LibraryHero(tracks.size, granted, { folderPicker.launch(null) }) {
                                                 if (granted) model.scan() else permissionPicker.launch(permission)
@@ -188,39 +195,14 @@ private fun Norva(model: MusicModel) {
                                         if (tracks.isEmpty() && !busy) item { Empty("Добавьте музыку", "Откройте доступ к аудио или выберите папку с треками.") }
                                         songRows(tracks, favorites, playback.id, ready, model, { selected = it })
                                     }
-                                    1 -> {
-                                        item {
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                FilterChip(!onlineSearch, { onlineSearch = false }, { Text("На телефоне") })
-                                                FilterChip(onlineSearch, { onlineSearch = true }, { Text("Онлайн") })
-                                            }
+                                    1 -> onlineRows(onlineQuery, { onlineQuery = it }, online, playback.id, ready, model,
+                                        downloading, savedIds)
+                                    4 -> {
+                                        item { Section("Скачанные треки") }
+                                        if (downloads.isEmpty()) item {
+                                            Empty("Здесь будут загрузки", "В поиске нажмите «Скачать» рядом с доступным треком Audius.")
                                         }
-                                        if (onlineSearch) {
-                                            onlineRows(onlineQuery, { onlineQuery = it }, online, playback.id, ready, model)
-                                        } else {
-                                            item {
-                                                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                                                    leadingIcon = { Icon(Icons.Default.Search, null) }, label = { Text("Название, альбом или исполнитель") },
-                                                    shape = panel)
-                                            }
-                                            item {
-                                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                                    listOf("Треки", "Альбомы", "Исполнители").forEachIndexed { i, label ->
-                                                        FilterChip(filter == i, { filter = i }, { Text(label) })
-                                                    }
-                                                }
-                                            }
-                                            val term = query.trim()
-                                            val matches = if (filter == 0) tracks.filter {
-                                                listOf(it.title, it.artist, it.album).any { value -> value.contains(term, true) }
-                                            } else tracks.filter { (if (filter == 1) it.album else it.artist).contains(term, true) }
-                                            if (matches.isEmpty()) item { Empty("Треки не найдены", "Попробуйте изменить запрос или добавить музыку.") }
-                                            if (filter == 0) songRows(matches, favorites, playback.id, ready, model, { selected = it })
-                                            else matches.groupBy { if (filter == 1) it.album else it.artist }.toSortedMap().forEach { (name, group) ->
-                                                item { Section(name) }
-                                                songRows(group, favorites, playback.id, ready, model, { selected = it })
-                                            }
-                                        }
+                                        songRows(downloads, favorites, playback.id, ready, model, { selected = it })
                                     }
                                     2 -> {
                                         if (collection == -1L) {
@@ -263,7 +245,8 @@ private fun Norva(model: MusicModel) {
                                     3 -> item {
                                         Settings(model, theme, { theme = it; model.prefs.edit().putInt("theme", it).apply() },
                                             motion, { motion = it; model.prefs.edit().putBoolean("motion", it).apply() },
-                                            visualizer, { visualizer = it; model.prefs.edit().putBoolean("visualizer", it).apply() })
+                                            visualizer, { visualizer = it; model.prefs.edit().putBoolean("visualizer", it).apply() },
+                                            rgb, { rgb = it; model.prefs.edit().putBoolean("rgb", it).apply() })
                                     }
                                 }
                             }
@@ -302,11 +285,18 @@ private fun Norva(model: MusicModel) {
     }
 }
 
+private fun rgbBrush(alpha: Float) = Brush.sweepGradient(listOf(
+    Color(0xffff4f93), Color(0xffa87dff), Color(0xff60dfff), Color(0xff6affaf), Color(0xffffcd68), Color(0xffff4f93)
+).map { it.copy(alpha = alpha) })
+
 @Composable
 private fun Modifier.glass(shape: RoundedCornerShape = panel): Modifier {
     val p = LocalPalette.current
-    return clip(shape).background(Brush.linearGradient(listOf(p.surface.copy(alpha = .94f), p.surface.copy(alpha = .55f))))
-        .border(1.dp, p.text.copy(alpha = .11f), shape)
+    val border = if (LocalRgb.current) rgbBrush(.58f)
+        else Brush.linearGradient(listOf(p.text.copy(alpha = .30f), p.text.copy(alpha = .08f)))
+    return clip(shape).background(Brush.linearGradient(listOf(
+        Color.White.copy(alpha = .19f), p.surface.copy(alpha = .49f), p.surface.copy(alpha = .29f)
+    ))).border(1.dp, border, shape)
 }
 
 @Composable
@@ -324,7 +314,7 @@ private fun Brand(screen: Int) {
 
 @Composable
 private fun CoverBanner(openSearch: () -> Unit) {
-    Box(Modifier.fillMaxWidth().aspectRatio(1.48f).clip(panel)) {
+    Box(Modifier.fillMaxWidth().aspectRatio(1.48f).glass()) {
         Image(androidx.compose.ui.res.painterResource(R.drawable.norva_cover), "Обложка NORVA Music с Фудзи и сакурой",
             Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Button(onClick = openSearch, modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)) {
@@ -419,7 +409,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.songRows(songs: List<
 
 private fun androidx.compose.foundation.lazy.LazyListScope.onlineRows(
     query: String, setQuery: (String) -> Unit, results: OnlineResults, active: String?,
-    ready: Boolean, model: MusicModel
+    ready: Boolean, model: MusicModel, downloading: Map<String, Int>, savedIds: Set<String>
 ) {
     item {
         val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -433,7 +423,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.onlineRows(
             keyboardActions = KeyboardActions(onSearch = { submit() }))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
-            Text("Каталог Audius", color = LocalPalette.current.muted, fontSize = 12.sp)
+            Text("Audius · Apple Music", color = LocalPalette.current.muted, fontSize = 12.sp)
             Button(onClick = submit, enabled = query.isNotBlank()) { Text("Найти") }
         }
     }
@@ -443,24 +433,40 @@ private fun androidx.compose.foundation.lazy.LazyListScope.onlineRows(
             Empty("Не удалось загрузить результаты", "Проверьте интернет и повторите поиск.")
         }
         results.query.isBlank() -> item {
-            Empty("Поиск музыки онлайн", "Найдите трек или исполнителя в Audius и слушайте через интернет.")
+            Empty("Поиск музыки онлайн", "Введите название и имя исполнителя. Audius воспроизводится в NORVA, Apple Music открывается по ссылке.")
         }
         results.tracks.isEmpty() -> item {
-            Empty("Треки не найдены", "Попробуйте другое название или имя исполнителя.")
+            Empty("Запись не найдена в каталогах", "Попробуйте название вместе с именем исполнителя.")
         }
+    }
+    if (results.partial && !results.failed) item {
+        Text("Один из каталогов временно недоступен", color = LocalPalette.current.muted, fontSize = 12.sp)
     }
     items(results.tracks, key = { it.key }) { track ->
         val p = LocalPalette.current
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = ready) { model.stream(track, results.tracks) }.padding(vertical = 5.dp),
+        val context = LocalContext.current
+        Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(14.dp))
+            .clickable(enabled = ready || track.external != null) {
+                val link = track.external
+                if (link == null) model.stream(track, results.tracks)
+                else runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(link))) }
+            }.padding(7.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Art(rememberCover(track.key, track.artwork), Modifier.size(49.dp), small = true)
             Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
                 Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold,
                     color = if (track.key == active) p.accent else p.text)
-                Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = p.muted, fontSize = 12.sp)
+                Text("${track.artist} · ${if (track.external == null) "Audius" else "Apple Music ↗"}", maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, color = p.muted, fontSize = 12.sp)
             }
-            Text(clock(track.duration), color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(end = 4.dp))
+            val progress = downloading[track.key]
+            when {
+                track.id in savedIds && track.external == null -> Text("✓", color = p.accent, modifier = Modifier.padding(8.dp))
+                progress != null -> Text(if (progress < 0) "…" else "$progress%", color = p.accent, fontSize = 12.sp)
+                track.downloadable -> IconButton(onClick = { model.download(track) },
+                    modifier = Modifier.semanticsLabel("Скачать ${track.title}")) { Text("↓", color = p.accent, fontSize = 24.sp) }
+                track.external == null -> Text(clock(track.duration), color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(end = 4.dp))
+            }
         }
     }
 }
@@ -473,7 +479,7 @@ private fun rememberCover(id: String?, onlineArtwork: String? = null): Cover? {
             value = when {
                 id == null -> null
                 onlineArtwork != null -> Artwork.loadOnline(id, onlineArtwork)
-                id.startsWith("audius:") -> null
+                id.startsWith("audius:") || id.startsWith("apple:") -> null
                 else -> Artwork.load(context, id)
             }
         }
@@ -518,6 +524,11 @@ private fun PlayerScreen(playback: Playback, track: Track?, cover: Cover?, model
     motion: Boolean, visualizer: Boolean, favorite: Boolean, close: () -> Unit) {
     val p = LocalPalette.current
     val context = LocalContext.current
+    var showSound by rememberSaveable { mutableStateOf(false) }
+    if (showSound) AlertDialog(onDismissRequest = { showSound = false },
+        title = { Text("Эквалайзер и басы") },
+        text = { Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) { SoundControls(model) } },
+        confirmButton = { TextButton(onClick = { showSound = false }) { Text("Готово") } })
     val online = playback.id?.startsWith("audius:") == true
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val foreground by lifecycle.currentStateFlow.collectAsStateWithLifecycle()
@@ -633,6 +644,12 @@ private fun PlayerScreen(playback: Playback, track: Track?, cover: Cover?, model
                     playback.repeat != 0, model::repeat)
             }
         }
+        item {
+            Row(Modifier.fillMaxWidth().glass().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(playback.format.ifBlank { "Аудио" }, Modifier.weight(1f), color = p.muted, fontSize = 12.sp)
+                TextButton(onClick = { showSound = true }) { Text("Эквалайзер") }
+            }
+        }
         item { SleepTimer(model) }
     }
 }
@@ -713,14 +730,9 @@ private fun SleepTimer(model: MusicModel) {
 
 @Composable
 private fun Settings(model: MusicModel, theme: Int, setTheme: (Int) -> Unit, motion: Boolean,
-    setMotion: (Boolean) -> Unit, visualizer: Boolean, setVisualizer: (Boolean) -> Unit) {
+    setMotion: (Boolean) -> Unit, visualizer: Boolean, setVisualizer: (Boolean) -> Unit,
+    rgb: Boolean, setRgb: (Boolean) -> Unit) {
     val p = LocalPalette.current
-    val equalizer by model.equalizerAvailable.collectAsStateWithLifecycle()
-    val bassAvailable by model.bassAvailable.collectAsStateWithLifecycle()
-    var enabled by rememberSaveable { mutableStateOf(model.prefs.getBoolean("eqEnabled", false)) }
-    var bass by rememberSaveable { mutableFloatStateOf(model.prefs.getInt("bass", 0).toFloat()) }
-    val levels = remember { mutableStateListOf(*Array(5) { model.prefs.getInt("eq$it", 0).toFloat() }) }
-    LaunchedEffect(Unit) { model.updateEffects() }
     Column(verticalArrangement = Arrangement.spacedBy(13.dp)) {
         Section("Оформление")
         Column(Modifier.fillMaxWidth().glass().padding(14.dp)) {
@@ -731,15 +743,27 @@ private fun Settings(model: MusicModel, theme: Int, setTheme: (Int) -> Unit, mot
             }
             SwitchRow("Плавные анимации", motion, setMotion)
             SwitchRow("Визуализатор", visualizer, setVisualizer)
+            SwitchRow("RGB-обводка", rgb, setRgb)
         }
         Section("Звук")
+        SoundControls(model)
+        SleepTimer(model)
+    }
+}
+
+@Composable
+private fun SoundControls(model: MusicModel) {
+    val p = LocalPalette.current
+    var enabled by rememberSaveable { mutableStateOf(model.prefs.getBoolean("eqEnabled", false)) }
+    var bass by rememberSaveable { mutableFloatStateOf(model.prefs.getInt("bass", 0).toFloat()) }
+    val levels = remember { mutableStateListOf(*Array(5) { model.prefs.getInt("eq$it", 0).toFloat() }) }
+    LaunchedEffect(Unit) { model.updateEffects() }
         Column(Modifier.fillMaxWidth().glass().padding(14.dp)) {
             SwitchRow("Эквалайзер", enabled) {
                 enabled = it
                 model.prefs.edit().putBoolean("eqEnabled", it).apply()
                 model.updateEffects()
             }
-            if (equalizer == false) Text("Эквалайзер недоступен для текущего аудиовыхода.", color = p.muted, fontSize = 12.sp)
             listOf("60 Гц", "230 Гц", "910 Гц", "3,6 кГц", "14 кГц").forEachIndexed { index, hz ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(hz, Modifier.width(66.dp), color = p.muted, fontSize = 12.sp)
@@ -752,14 +776,11 @@ private fun Settings(model: MusicModel, theme: Int, setTheme: (Int) -> Unit, mot
                 }
             }
             Text("Усиление басов · ${bass.roundToInt()}%", color = p.text, fontWeight = FontWeight.SemiBold)
-            if (bassAvailable == false) Text("Усиление басов недоступно для текущего аудиовыхода.", color = p.muted, fontSize = 12.sp)
             Slider(bass, { bass = it }, valueRange = 0f..100f, onValueChangeFinished = {
                 model.prefs.edit().putInt("bass", bass.roundToInt()).apply()
                 model.updateEffects()
             })
         }
-        SleepTimer(model)
-    }
 }
 
 @Composable
