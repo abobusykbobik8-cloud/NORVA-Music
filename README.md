@@ -28,6 +28,6 @@
 ./gradlew :app:lintDebug :app:assembleDebug
 ```
 
-APK появится в `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions собирает APK при отправке изменений в `main` и на pull request. Отправка тега вида `v1.0.0` запускает сборку и публикацию `NORVA-Music.apk` в GitHub Releases после успешного lint и сборки.
+APK появится в `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions собирает APK при отправке изменений в `main` и на pull request. Для релизных тегов workflow также собирает и сохраняет APK в артефактах Actions. Установочный APK версии 1.0.0 публикуется в GitHub Releases.
 
 Стек: Kotlin, Jetpack Compose, Material 3, AndroidX Media3 / ExoPlayer, Room.
