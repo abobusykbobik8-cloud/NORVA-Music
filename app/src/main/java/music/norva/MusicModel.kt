@@ -29,7 +29,8 @@ data class Playback(
     val queueSize: Int = 0,
     val artworkUri: String? = null,
     val buffering: Boolean = false,
-    val format: String = ""
+    val format: String = "",
+    val source: String = ""
 )
 
 class MusicModel(private val app: Application) : AndroidViewModel(app) {
@@ -45,6 +46,15 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
     val playlistTracks = dao.playlistTracks().stateIn(viewModelScope, sharing, emptyList())
     val playback = MutableStateFlow(Playback())
     val online = MutableStateFlow(OnlineResults())
+    private val taste = TasteMemory(app)
+    private val savedCatalogue = SavedCatalogue(app)
+    val favoriteStreams = MutableStateFlow(savedCatalogue.list())
+    val recommendations = MutableStateFlow(OnlineResults())
+    val graphics = MutableStateFlow(GlassOptions.load(prefs))
+    private val catalogue = linkedMapOf<String, OnlineTrack>()
+    private val feedOffsets = hashMapOf<String, Int>()
+    private var feedPage = 0
+    private var feedRequest: Job? = null
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val busy = MutableStateFlow(false)
     val deadline = MutableStateFlow(0L)
@@ -64,8 +74,8 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
                 player.addListener(object : Player.Listener {
                     override fun onEvents(player: Player, events: Player.Events) = publish(player)
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                        val isOnline = player.currentMediaItem?.mediaId?.let(OnlineCatalog::streamUri) != null
-                        messages.tryEmit(if (isOnline) "Поток Audius недоступен. Проверьте интернет или выберите другой трек."
+                        val isOnline = player.currentMediaItem?.mediaId?.let { it.startsWith("audius:") || it.startsWith("commons:") } == true
+                        messages.tryEmit(if (isOnline) "Поток недоступен. Проверьте интернет или выберите другой трек."
                             else "Не удалось воспроизвести файл")
                     }
                 })
@@ -82,7 +92,7 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
             player.mediaMetadata.title?.toString().orEmpty(), player.mediaMetadata.artist?.toString().orEmpty(),
             player.isPlaying, player.shuffleModeEnabled, player.repeatMode, player.duration.coerceAtLeast(0),
             player.currentMediaItemIndex, player.mediaItemCount, player.mediaMetadata.artworkUri?.toString(),
-            player.playbackState == Player.STATE_BUFFERING && player.playWhenReady, audioFormat(player))
+            player.playbackState == Player.STATE_BUFFERING && player.playWhenReady, audioFormat(player), player.mediaMetadata.albumTitle?.toString().orEmpty())
     }
 
     fun scan() = operation { library.refresh() }
@@ -128,7 +138,9 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
         online.value = OnlineResults(query = query, loading = true)
         searchRequest = viewModelScope.launch {
             try {
-                online.value = OnlineCatalog.search(query)
+                val result = OnlineCatalog.search(query)
+                rememberStreams(result.tracks)
+                online.value = result
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -139,7 +151,8 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
 
     fun stream(track: OnlineTrack, queue: List<OnlineTrack>) {
         val player = controller ?: return
-        val streams = queue.filter { it.external == null }
+        val streams = queue
+        rememberStreams(streams)
         val index = streams.indexOfFirst { it.key == track.key }
         if (index < 0) return
         playRequest?.cancel()
@@ -170,7 +183,7 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun download(track: OnlineTrack) {
-        if (!track.downloadable || track.external != null || track.key in downloading.value) return
+        if (!track.downloadable || track.key in downloading.value) return
         downloading.update { it + (track.key to -1) }
         viewModelScope.launch {
             try {
@@ -179,12 +192,70 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                messages.tryEmit("Audius не отдал файл. Повторите попытку или проверьте доступность загрузки.")
+                messages.tryEmit("Каталог не отдал файл. Повторите попытку или проверьте доступность загрузки.")
             } finally {
                 downloading.update { it - track.key }
             }
         }
     }
+
+    fun graphics(value: GlassOptions) {
+        value.save(prefs)
+        graphics.value = value
+    }
+
+    private fun rememberStreams(tracks: List<OnlineTrack>) {
+        tracks.forEach { catalogue[it.key] = it }
+        while (catalogue.size > 800) catalogue.remove(catalogue.keys.first())
+    }
+
+    fun moreRecommendations() {
+        if (feedRequest?.isActive == true) return
+        val existing = recommendations.value.tracks
+        recommendations.value = OnlineResults(tracks = existing, loading = true)
+        feedRequest = viewModelScope.launch {
+            val likes = favorites.value.toSet()
+            val profile = withContext(Dispatchers.IO) { taste.snapshot() }.toMutableMap()
+            (tracks.value.filter { it.uri in likes }).forEach {
+                profile.putIfAbsent(it.uri, Taste(it.artist, ""))
+            }
+            favoriteStreams.value.forEach {
+                profile.putIfAbsent(it.key, Taste(it.artist, it.genre))
+            }
+            try {
+                val seeds = TasteRanker.seeds(profile, likes)
+                val seed = seeds[feedPage++ % seeds.size]
+                val offset = feedOffsets[seed] ?: 0
+                var batch = OnlineCatalog.discover(seed, offset)
+                feedOffsets[seed] = offset + 40
+                val seen = existing.mapTo(hashSetOf()) { it.key }
+                if (batch.none { it.key !in seen } && seed.isNotBlank()) {
+                    val fallback = feedOffsets[""] ?: 0
+                    batch = OnlineCatalog.discover("", fallback)
+                    feedOffsets[""] = fallback + 40
+                }
+                rememberStreams(batch)
+                val ordered = TasteRanker.rank(batch.filter { it.key !in seen }, profile, likes)
+                recommendations.value = OnlineResults(tracks = (existing + ordered).takeLast(600), failed = ordered.isEmpty())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                recommendations.value = OnlineResults(tracks = existing, failed = true)
+            }
+        }
+    }
+
+    fun resetTaste() {
+        feedRequest?.cancel()
+        feedRequest = null
+        taste.reset()
+        feedPage = 0
+        feedOffsets.clear()
+        recommendations.value = OnlineResults()
+        moreRecommendations()
+    }
+
+    fun streamInfo(key: String) = catalogue[key] ?: favoriteStreams.value.find { it.key == key }
 
     fun toggle() {
         controller?.let { player ->
@@ -203,7 +274,14 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
     fun shuffle() { controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled } }
     fun repeat() { controller?.let { it.repeatMode = (it.repeatMode + 1) % 3 } }
     fun favorite(uri: String, enabled: Boolean) = viewModelScope.launch {
-        if (enabled) dao.favorite(Favorite(uri)) else dao.unfavorite(uri)
+        if (enabled) {
+            streamInfo(uri)?.let(savedCatalogue::save)
+            dao.favorite(Favorite(uri))
+        } else {
+            savedCatalogue.remove(uri)
+            dao.unfavorite(uri)
+        }
+        favoriteStreams.value = savedCatalogue.list()
     }
     fun create(name: String) = viewModelScope.launch { dao.create(Playlist(name = name.trim())) }
     fun delete(playlist: Playlist) = viewModelScope.launch { dao.delete(playlist) }

@@ -12,8 +12,11 @@ import kotlin.math.*
 
 @OptIn(UnstableApi::class)
 class EqualizerProcessor : BaseAudioProcessor() {
-    private val frequencies = listOf(60, 230, 910, 3600, 14000, 85)
-    @Volatile private var gains = List(6) { 0.0 }
+    private val frequencies = listOf(60, 230, 910, 3600, 14000, 85, 110, 11000)
+    @Volatile private var gains = List(8) { 0.0 }
+    @Volatile private var normalize = false
+    private var averagePower = .024
+    private var automaticGain = 1.0
     private var applied = emptyList<Double>()
     private var filters = emptyList<Band>()
     private var headroom = 1.0
@@ -21,7 +24,10 @@ class EqualizerProcessor : BaseAudioProcessor() {
     fun configure(preferences: SharedPreferences) {
         val enabled = preferences.getBoolean("eqEnabled", false)
         val eq = List(5) { if (enabled) preferences.getInt("eq$it", 0).coerceIn(-10, 10).toDouble() else 0.0 }
-        gains = eq + preferences.getInt("bass", 0).coerceIn(0, 100) * .10
+        gains = eq + listOf(preferences.getInt("bass", 0).coerceIn(0, 100) * .10,
+            preferences.getInt("lowTone", 0).coerceIn(-8, 8).toDouble(),
+            preferences.getInt("highTone", 0).coerceIn(-8, 8).toDouble())
+        normalize = preferences.getBoolean("normalize", false)
     }
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat =
@@ -30,6 +36,8 @@ class EqualizerProcessor : BaseAudioProcessor() {
     override fun onFlush() {
         applied = emptyList()
         filters = emptyList()
+        averagePower = .024
+        automaticGain = 1.0
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -47,18 +55,33 @@ class EqualizerProcessor : BaseAudioProcessor() {
             applied = requested
         }
         val output = replaceOutputBuffer(inputBuffer.remaining()).order(ByteOrder.LITTLE_ENDIAN)
-        if (filters.isEmpty()) {
+        val auto = normalize
+        if (filters.isEmpty() && !auto) {
             output.put(inputBuffer)
         } else {
             inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+            var power = 0.0
+            var samples = 0
             while (inputBuffer.remaining() >= channels * 2) {
                 for (channel in 0 until channels) {
-                    var value = inputBuffer.short.toDouble() * headroom
+                    val sample = inputBuffer.short.toDouble()
+                    if (auto) {
+                        val unit = sample / 32768.0
+                        power += unit * unit
+                        samples++
+                    }
+                    var value = sample * headroom * if (auto) automaticGain else 1.0
                     for (filter in filters) value = filter.process(value, channel)
                     output.putShort(value.coerceIn(-32768.0, 32767.0).roundToInt().toShort())
                 }
             }
             output.put(inputBuffer)
+            if (auto && samples > 0) {
+                val measured = power / samples
+                averagePower = averagePower * .96 + measured * .04
+                val desired = sqrt(.024 / averagePower.coerceAtLeast(.0001)).coerceIn(.50, 1.75)
+                automaticGain += (desired - automaticGain) * .06
+            }
         }
         output.flip()
     }

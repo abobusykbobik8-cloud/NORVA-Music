@@ -11,14 +11,19 @@ import java.util.Locale
 
 data class OnlineTrack(
     val id: String, val title: String, val artist: String, val duration: Long, val artwork: String?,
-    val downloadable: Boolean = false, val external: String? = null
+    val downloadable: Boolean = false, val genre: String = "", val audio: String? = null,
+    val attribution: String = ""
 ) {
-    val key get() = if (external == null) "audius:$id" else "apple:$id"
+    val key get() = if (audio == null) "audius:$id" else "commons:$id"
+    val provider get() = if (audio == null) "Audius" else "Wikimedia Commons"
+    val storedId get() = if (audio == null) id else "commons_$id"
 
     fun mediaItem() = MediaItem.Builder().setMediaId(key)
-        .setUri(requireNotNull(OnlineCatalog.streamUri(key)))
-        .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist)
-            .setArtworkUri(artwork?.let(Uri::parse)).build())
+        .setUri(requireNotNull(OnlineCatalog.streamUri(key, audio)))
+        .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(audio?.let(Uri::parse))
+            .setExtras(android.os.Bundle().apply { putString("genre", genre) }).build())
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setGenre(genre)
+            .setAlbumTitle(attribution.ifBlank { provider }).setArtworkUri(artwork?.let(Uri::parse)).build())
         .build()
 }
 
@@ -34,24 +39,30 @@ object OnlineCatalog {
     private const val API = "https://api.audius.co/v1"
     private val idPattern = Regex("[A-Za-z0-9]{1,32}")
 
-    fun streamUri(key: String): Uri? {
+    fun streamUri(key: String, audio: String? = null): Uri? {
+        if (key.startsWith("commons:") && key.substringAfter(':').toLongOrNull() != null) {
+            return audio?.let(Uri::parse)?.takeIf {
+                it.scheme == "https" && it.host == "upload.wikimedia.org" && it.path.orEmpty().startsWith("/wikipedia/commons/")
+            }
+        }
         val id = key.removePrefix("audius:")
         return if (key.startsWith("audius:") && idPattern.matches(id))
             Uri.parse("$API/tracks/$id/stream?app_name=NORVA") else null
     }
 
     fun downloadUrl(track: OnlineTrack): URL {
-        require(track.external == null && track.downloadable && idPattern.matches(track.id))
+        require(track.downloadable && idPattern.matches(track.id))
+        if (track.audio != null) return URL(requireNotNull(streamUri(track.key, track.audio)).toString())
         return URL("$API/tracks/${track.id}/download?app_name=NORVA")
     }
 
     suspend fun search(query: String): OnlineResults = supervisorScope {
         val audius = async(Dispatchers.IO) { fetchOrNull { searchAudius(query) } }
-        val apple = async(Dispatchers.IO) { fetchOrNull { searchApple(query) } }
+        val commons = async(Dispatchers.IO) { fetchOrNull { searchCommons(query) } }
         val a = audius.await()
-        val b = apple.await()
+        val b = commons.await()
         val ordered = (a.orEmpty() + b.orEmpty()).distinctBy { it.key }.sortedWith(
-            compareByDescending<OnlineTrack> { relevance(query, it) }.thenBy { it.external != null }
+            compareByDescending<OnlineTrack> { relevance(query, it) }.thenBy { it.provider }
         )
         OnlineResults(query, ordered, failed = a == null && b == null, partial = (a == null) xor (b == null))
     }
@@ -64,12 +75,18 @@ object OnlineCatalog {
         null
     }
 
-    private fun searchAudius(query: String): List<OnlineTrack> {
-        val results = json("$API/tracks/search", "query" to query, "limit" to "40", "app_name" to "NORVA")
-            .getJSONArray("data")
+    suspend fun discover(query: String, offset: Int): List<OnlineTrack> = withContext(Dispatchers.IO) {
+        searchAudius(query, offset)
+    }
+
+    private fun searchAudius(query: String, offset: Int = 0): List<OnlineTrack> {
+        val params = listOf("limit" to "40", "offset" to offset.toString(), "app_name" to "NORVA")
+        val results = if (query.isBlank()) json("$API/tracks/trending", *params.toTypedArray())
+            else json("$API/tracks/search", *(params + ("query" to query)).toTypedArray())
+        val data = results.getJSONArray("data")
         return buildList {
-            for (i in 0 until results.length()) {
-                val item = results.optJSONObject(i) ?: continue
+            for (i in 0 until data.length()) {
+                val item = data.optJSONObject(i) ?: continue
                 val id = item.optString("id")
                 val name = item.optString("title").trim()
                 if (!idPattern.matches(id) || name.isEmpty() || !item.optBoolean("is_streamable") ||
@@ -79,25 +96,35 @@ object OnlineCatalog {
                 val artist = item.optJSONObject("user")?.optString("name")?.trim().orEmpty()
                 add(OnlineTrack(id, name, artist.ifBlank { "Audius" }, item.optLong("duration") * 1000, cover,
                     downloadable = item.optBoolean("is_downloadable") && !item.optBoolean("is_download_gated")
-                        && item.isNull("download_conditions")))
+                        && item.isNull("download_conditions"), genre = item.optString("genre").takeUnless { it == "null" }.orEmpty()))
             }
         }
     }
 
-    private fun searchApple(query: String): List<OnlineTrack> {
-        val country = Locale.getDefault().country.takeIf { it.length == 2 } ?: "US"
-        val results = json("https://itunes.apple.com/search", "term" to query, "country" to country,
-            "entity" to "song", "limit" to "20").getJSONArray("results")
+    private fun searchCommons(query: String): List<OnlineTrack> {
+        val pages = json("https://commons.wikimedia.org/w/api.php",
+            "action" to "query", "generator" to "search", "gsrsearch" to "filetype:audio music $query",
+            "gsrnamespace" to "6", "gsrlimit" to "24", "prop" to "imageinfo",
+            "iiprop" to "url|mime|extmetadata", "format" to "json")
+            .optJSONObject("query")?.optJSONObject("pages") ?: return emptyList()
         return buildList {
-            for (i in 0 until results.length()) {
-                val item = results.optJSONObject(i) ?: continue
-                val id = item.optLong("trackId")
-                val name = item.optString("trackName").trim()
-                val link = https(item.optString("trackViewUrl")) ?: continue
-                if (id <= 0 || name.isBlank()) continue
-                val title = OnlineTrack(id.toString(), name, item.optString("artistName"),
-                    item.optLong("trackTimeMillis"), https(item.optString("artworkUrl100")), external = link)
-                if (relevance(query, title) >= 70) add(title)
+            for (key in pages.keys()) {
+                val page = pages.optJSONObject(key) ?: continue
+                val info = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+                val metadata = info.optJSONObject("extmetadata") ?: continue
+                fun tag(name: String) = metadata.optJSONObject(name)?.optString("value").orEmpty()
+                val license = tag("LicenseShortName")
+                if (!license.startsWith("CC BY") && !license.startsWith("CC0") && license != "Public domain") continue
+                val audio = info.optString("url")
+                val id = page.optLong("pageid").toString()
+                if (streamUri("commons:$id", audio) == null) continue
+                val extension = Uri.parse(audio).lastPathSegment.orEmpty().substringAfterLast('.').lowercase(Locale.ROOT)
+                if (extension !in setOf("mp3", "ogg", "oga", "opus", "flac", "wav", "aac", "m4a")) continue
+                val title = page.optString("title").substringAfter(':').substringBeforeLast('.').replace('_', ' ')
+                val artist = android.text.Html.fromHtml(tag("Artist"), android.text.Html.FROM_HTML_MODE_COMPACT)
+                    .toString().trim().take(100).ifBlank { "Wikimedia Commons" }
+                val credit = "$license · ${info.optString("descriptionurl")}"
+                add(OnlineTrack(id, title, artist, 0, null, downloadable = true, audio = audio, attribution = credit))
             }
         }
     }
@@ -131,6 +158,7 @@ object OnlineCatalog {
             connectTimeout = 7_000
             readTimeout = 9_000
             setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "NORVAMusic/4.0 (Android music player)")
         }
         try {
             check(connection.responseCode == HttpURLConnection.HTTP_OK)

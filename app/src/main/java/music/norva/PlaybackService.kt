@@ -36,6 +36,12 @@ class PlaybackService : MediaSessionService() {
     private var timer: CountDownTimer? = null
     private var deadline = 0L
     private var lastPlayed: String? = null
+    private val taste by lazy { TasteMemory(this) }
+    private var listening: androidx.media3.common.MediaItem? = null
+    private var audibleSince = 0L
+    private var heard = 0L
+    private var duration = 0L
+    private var fadeStart = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -54,14 +60,37 @@ class PlaybackService : MediaSessionService() {
             setWakeMode(C.WAKE_MODE_LOCAL)
             addListener(object : Player.Listener {
                 override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-                    val online = mediaItem?.mediaId?.let(OnlineCatalog::streamUri) != null
-                    player.setWakeMode(if (online) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
+                    sampleListening(end = true, skip = reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                        reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+                    listening = mediaItem
+                    heard = 0
+                    this@PlaybackService.duration = 0
+                    audibleSince = 0L
+                    lastPlayed = null
+                    fadeStart = SystemClock.elapsedRealtime()
+                    player.setWakeMode(if (mediaItem?.localConfiguration?.uri?.scheme == "https") C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    Waveform.learning = isPlaying
+                    if (!isPlaying) {
+                        sampleListening()
+                        audibleSince = 0L
+                    } else {
+                        audibleSince = SystemClock.elapsedRealtime()
+                    }
                 }
                 override fun onEvents(player: Player, events: Player.Events) {
                     if (!player.isPlaying) return
-                    val id = player.currentMediaItem?.mediaId ?: return
-                    if (id == lastPlayed || OnlineCatalog.streamUri(id) != null) return
+                    val item = player.currentMediaItem ?: return
+                    val id = item.mediaId
+                    this@PlaybackService.duration = player.duration.coerceAtLeast(0)
+                    if (listening?.mediaId == id && audibleSince == 0L) audibleSince = SystemClock.elapsedRealtime()
+                    if (id == lastPlayed) return
                     lastPlayed = id
+                    taste.record(id, player.mediaMetadata.artist?.toString().orEmpty(),
+                        item.requestMetadata.extras?.getString("genre").orEmpty(), start = true)
+                    if (item.localConfiguration?.uri?.scheme == "https") return
                     serviceScope.launch {
                         LibraryDatabase.get(this@PlaybackService).library().played(Played(id, System.currentTimeMillis()))
                     }
@@ -72,6 +101,41 @@ class PlaybackService : MediaSessionService() {
         val activity = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaSession.Builder(this, player).setSessionActivity(activity).setCallback(callback).build()
+        serviceScope.launch {
+            var nextSample = 0L
+            while (isActive) {
+                val now = SystemClock.elapsedRealtime()
+                if (player.isPlaying && now >= nextSample) {
+                    sampleListening()
+                    nextSample = now + 8000
+                }
+                val fade = getSharedPreferences(SETTINGS, MODE_PRIVATE).getInt("fade", 0) * 1000L
+                val elapsed = now - fadeStart
+                val remaining = player.duration - player.currentPosition
+                val volume = if (fade > 0 && player.isPlaying) {
+                    val enter = (elapsed.toFloat() / fade).coerceIn(0f, 1f)
+                    val exit = if (player.hasNextMediaItem() && remaining >= 0)
+                        (remaining.toFloat() / fade).coerceIn(0f, 1f) else 1f
+                    minOf(enter, exit)
+                } else 1f
+                if (player.volume != volume) player.volume = volume
+                delay(if (fade > 0 && player.isPlaying) 50 else 500)
+            }
+        }
+    }
+
+    private fun sampleListening(end: Boolean = false, skip: Boolean = false) {
+        val item = listening ?: return
+        val now = SystemClock.elapsedRealtime()
+        val delta = if (audibleSince == 0L) 0L else (now - audibleSince).coerceAtLeast(0L)
+        if (audibleSince != 0L) audibleSince = now
+        heard += delta
+        if (delta == 0L && (!end || heard == 0L)) return
+        val ratio = if (duration > 0) (heard.toFloat() / duration).coerceIn(0f, 1f) else null
+        taste.record(item.mediaId, item.mediaMetadata.artist?.toString().orEmpty(),
+            item.requestMetadata.extras?.getString("genre").orEmpty(), seconds = delta / 1000f,
+            skip = end && skip && heard < 30_000 && (ratio ?: 0f) < .5f,
+            finish = ratio.takeIf { end }, spectrum = Waveform.spectrum.takeIf { delta >= 1000 })
     }
 
     private val callback = object : MediaSession.Callback {
@@ -97,7 +161,7 @@ class PlaybackService : MediaSessionService() {
             mediaItems: List<androidx.media3.common.MediaItem>): ListenableFuture<List<androidx.media3.common.MediaItem>> {
             if (controller.packageName != packageName) return super.onAddMediaItems(session, controller, mediaItems)
             return Futures.immediateFuture(mediaItems.mapNotNull { item ->
-                val uri = OnlineCatalog.streamUri(item.mediaId)
+                val uri = OnlineCatalog.streamUri(item.mediaId, item.requestMetadata.mediaUri?.toString())
                     ?: android.net.Uri.parse(item.mediaId).takeIf { it.scheme == "content" }
                 uri?.let { item.buildUpon().setUri(it).build() }
             })
@@ -140,6 +204,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         timer?.cancel()
+        sampleListening(end = true)
+        Waveform.learning = false
         serviceScope.cancel()
         session?.release()
         player.release()

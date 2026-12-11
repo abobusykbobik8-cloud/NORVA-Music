@@ -15,7 +15,7 @@ class TrackDownloads(private val context: Context) {
     suspend fun save(track: OnlineTrack, progress: (Int) -> Unit) = withContext(Dispatchers.IO) {
         val url = OnlineCatalog.downloadUrl(track)
         val directory = File(context.filesDir, "tracks").apply { mkdirs() }
-        val target = File(directory, "${track.id}.audio")
+        val target = File(directory, "${track.storedId}.audio")
         val temporary = File.createTempFile("norva-", ".part", context.cacheDir)
         try {
             val connection = (url.openConnection() as HttpURLConnection).apply {
@@ -26,7 +26,7 @@ class TrackDownloads(private val context: Context) {
                 check(connection.responseCode == HttpURLConnection.HTTP_OK)
                 check(connection.url.protocol == "https")
                 val type = connection.contentType.orEmpty().substringBefore(';').trim()
-                check(type.startsWith("audio/") || type in setOf("application/octet-stream", "video/mp4"))
+                check(type.startsWith("audio/") || type in setOf("application/octet-stream", "video/mp4", "application/ogg"))
                 val length = connection.contentLengthLong
                 check(length <= MAX_DOWNLOAD_BYTES)
                 var total = 0L
@@ -58,7 +58,7 @@ class TrackDownloads(private val context: Context) {
             coroutineContext.ensureActive()
             check(temporary.renameTo(target))
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", target)
-            val item = Track(uri.toString(), track.title, track.artist, "Audius", track.duration, target.name,
+            val item = Track(uri.toString(), track.title, track.artist, track.attribution.ifBlank { track.provider }, track.duration, target.name,
                 folder = DOWNLOAD_FOLDER)
             LibraryDatabase.get(context).library().upsert(listOf(item))
         } finally {
