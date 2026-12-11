@@ -24,6 +24,14 @@ FFT считывает декодированный звук внутри пле
 
 Полная проверка нагрева, автономности, 120 FPS, звонков и Bluetooth на физическом realme GT 8 Pro требует самого устройства.
 
+## Скриншоты
+
+Снято на Android 15. На эмуляторе проверены поток Commons, загрузка Audius, офлайн-воспроизведение и продолжение музыки после сворачивания и выключения экрана.
+
+<img src="docs/screenshots/feed.png" width="245" alt="Рекомендации и персональный микс NØRVA">
+<img src="docs/screenshots/spectrum.png" width="245" alt="Плеер и FFT-спектр во время воспроизведения FLAC">
+<img src="docs/screenshots/ultra.png" width="245" alt="Графический режим Ultra и настройки ARGB">
+
 ## Сборка
 
 Нужны JDK 17 и Android SDK Platform 35.
