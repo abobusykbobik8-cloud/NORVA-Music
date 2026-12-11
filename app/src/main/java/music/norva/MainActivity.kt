@@ -186,7 +186,7 @@ private fun Norva(model: MusicModel) {
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, p.bg.copy(alpha = .82f)))))
                 Spacer(Modifier.matchParentSize().lightParticles())
                 if (rgb) Spacer(Modifier.matchParentSize().padding(1.dp).lightFrame(30, strong = true))
-                Scaffold(containerColor = Color.Transparent, snackbarHost = { SnackbarHost(snackbar) },
+                Scaffold(containerColor = Color.Transparent, contentColor = p.text, snackbarHost = { SnackbarHost(snackbar) },
                     bottomBar = {
                         if (!openPlayer) Column(Modifier.navigationBarsPadding().padding(horizontal = 14.dp)) {
                             if (playback.id != null) MiniPlayer(playback, cover, model, { openPlayer = true })
@@ -195,7 +195,7 @@ private fun Norva(model: MusicModel) {
                                 tabs.forEachIndexed { index, label ->
                                     val color = if (tab == index) p.accent else p.muted
                                     Column(Modifier.clip(panel).glassTouch(haptic = true)
-                                        .then(if (tab == index) Modifier.lightFrame(19) else Modifier)
+                                        .then(if (tab == index) Modifier.lightFrame(24) else Modifier)
                                         .clickable { tab = index; collection = -1 }
                                         .padding(horizontal = 3.dp, vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                         Icon(tabIcons[index], null, tint = color, modifier = Modifier.size(20.dp))
