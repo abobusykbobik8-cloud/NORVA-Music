@@ -17,6 +17,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.Executor
 
+data class QueueEntry(val id: String, val title: String, val artist: String)
+
 data class Playback(
     val id: String? = null,
     val title: String = "",
@@ -44,6 +46,7 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
     val history = dao.history().stateIn(viewModelScope, sharing, emptyList())
     val playlists = dao.playlists().stateIn(viewModelScope, sharing, emptyList())
     val playlistTracks = dao.playlistTracks().stateIn(viewModelScope, sharing, emptyList())
+    val queueEntries = MutableStateFlow<List<QueueEntry>>(emptyList())
     val playback = MutableStateFlow(Playback())
     val online = MutableStateFlow(OnlineResults())
     private val taste = TasteMemory(app)
@@ -72,19 +75,53 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
             runCatching { future.get() }.onSuccess { player ->
                 controller = player
                 player.addListener(object : Player.Listener {
-                    override fun onEvents(player: Player, events: Player.Events) = publish(player)
+                    override fun onEvents(player: Player, events: Player.Events) {
+                        if (events.contains(Player.EVENT_TIMELINE_CHANGED)) publishQueue(player)
+                        publish(player)
+                    }
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                         val isOnline = player.currentMediaItem?.mediaId?.let { it.startsWith("audius:") || it.startsWith("commons:") } == true
                         messages.tryEmit(if (isOnline) "Поток недоступен. Проверьте интернет или выберите другой трек."
                             else "Не удалось воспроизвести файл")
                     }
                 })
+                publishQueue(player)
                 publish(player)
                 ready.value = true
                 sleep(null)
                 updateEffects()
             }.onFailure { messages.tryEmit("Не удалось подключиться к плееру") }
         }, executor)
+    }
+
+    private fun publishQueue(player: Player) {
+        queueEntries.value = List(player.mediaItemCount) { index ->
+            val item = player.getMediaItemAt(index)
+            QueueEntry(item.mediaId, item.mediaMetadata.title?.toString().orEmpty(),
+                item.mediaMetadata.artist?.toString().orEmpty())
+        }
+    }
+
+    fun enqueue(track: OnlineTrack) {
+        val player = controller ?: return
+        if (player.mediaItemCount == 0) return stream(track, listOf(track))
+        rememberStreams(listOf(track))
+        player.addMediaItem(track.mediaItem())
+        messages.tryEmit("В конце очереди · ${track.title}")
+    }
+
+    fun choose(index: Int, id: String) {
+        val player = controller ?: return
+        if (index !in 0 until player.mediaItemCount || player.getMediaItemAt(index).mediaId != id) return
+        player.seekToDefaultPosition(index)
+        player.prepare()
+        player.play()
+    }
+
+    fun removeQueued(index: Int, id: String) {
+        val player = controller ?: return
+        if (index != player.currentMediaItemIndex && index in 0 until player.mediaItemCount &&
+            player.getMediaItemAt(index).mediaId == id) player.removeMediaItem(index)
     }
 
     private fun publish(player: Player) {
@@ -121,7 +158,8 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
         playRequest?.cancel()
         playRequest = viewModelScope.launch {
             Artwork.load(app, track.uri)
-            val index = queue.indexOfFirst { it.uri == track.uri }.coerceAtLeast(0)
+            val index = queue.indexOfFirst { it.uri == track.uri }
+            if (index < 0) return@launch
             player.setMediaItems(queue.mapIndexed { i, item -> item.mediaItem(i == index) }, index, 0)
             player.prepare()
             player.play()
@@ -146,6 +184,17 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
             } catch (_: Exception) {
                 online.value = OnlineResults(query = query, failed = true)
             }
+        }
+    }
+
+    fun moreSearch() {
+        val previous = online.value
+        if (previous.loading || previous.remaining.isEmpty()) return
+        online.value = previous.copy(loading = true)
+        searchRequest = viewModelScope.launch {
+            val result = OnlineCatalog.verifyPage(previous.copy(failed = false))
+            rememberStreams(result.tracks)
+            online.value = result
         }
     }
 

@@ -56,9 +56,16 @@ class TrackDownloads(private val context: Context) {
                 connection.disconnect()
             }
             coroutineContext.ensureActive()
+            val reader = android.media.MediaMetadataRetriever()
+            val duration = try {
+                reader.setDataSource(temporary.absolutePath)
+                check(reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes")
+                reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            } finally { reader.release() }
+            check(duration > 0 && !truncated(track.duration, duration))
             check(temporary.renameTo(target))
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", target)
-            val item = Track(uri.toString(), track.title, track.artist, track.attribution.ifBlank { track.provider }, track.duration, target.name,
+            val item = Track(uri.toString(), track.title, track.artist, track.attribution.ifBlank { track.provider }, duration, target.name,
                 folder = DOWNLOAD_FOLDER)
             LibraryDatabase.get(context).library().upsert(listOf(item))
         } finally {

@@ -21,7 +21,7 @@ data class OnlineTrack(
     fun mediaItem() = MediaItem.Builder().setMediaId(key)
         .setUri(requireNotNull(OnlineCatalog.streamUri(key, audio)))
         .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(audio?.let(Uri::parse))
-            .setExtras(android.os.Bundle().apply { putString("genre", genre) }).build())
+            .setExtras(android.os.Bundle().apply { putString("genre", genre); putLong("expectedMs", duration) }).build())
         .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setGenre(genre)
             .setAlbumTitle(attribution.ifBlank { provider }).setArtworkUri(artwork?.let(Uri::parse)).build())
         .build()
@@ -32,7 +32,8 @@ data class OnlineResults(
     val tracks: List<OnlineTrack> = emptyList(),
     val loading: Boolean = false,
     val failed: Boolean = false,
-    val partial: Boolean = false
+    val partial: Boolean = false,
+    val remaining: List<OnlineTrack> = emptyList()
 )
 
 object OnlineCatalog {
@@ -64,7 +65,16 @@ object OnlineCatalog {
         val ordered = (a.orEmpty() + b.orEmpty()).distinctBy { it.key }.sortedWith(
             compareByDescending<OnlineTrack> { relevance(query, it) }.thenBy { it.provider }
         )
-        OnlineResults(query, ordered, failed = a == null && b == null, partial = (a == null) xor (b == null))
+        val relevant = ordered.filter { relevance(query, it) >= 70 }
+        OnlineResults(query, failed = a == null && b == null, partial = (a == null) xor (b == null),
+            remaining = relevant).let { verifyPage(it) }
+    }
+
+    suspend fun verifyPage(results: OnlineResults): OnlineResults {
+        val batch = results.remaining.take(12)
+        val available = StreamCheck.verified(batch)
+        return results.copy(tracks = results.tracks + available, remaining = results.remaining.drop(batch.size),
+            loading = false, failed = results.failed || (batch.isNotEmpty() && available.isEmpty() && results.tracks.isEmpty()))
     }
 
     private inline fun <T> fetchOrNull(block: () -> T): T? = try {
@@ -90,12 +100,17 @@ object OnlineCatalog {
                 val id = item.optString("id")
                 val name = item.optString("title").trim()
                 if (!idPattern.matches(id) || name.isEmpty() || !item.optBoolean("is_streamable") ||
-                    item.optBoolean("is_stream_gated") || item.optBoolean("is_unlisted")) continue
+                    item.optBoolean("is_stream_gated") || item.optBoolean("is_unlisted") ||
+                    item.optBoolean("is_delete") || !item.optBoolean("is_available", true) ||
+                    !item.isNull("stream_conditions") || item.optLong("duration") <= 0 ||
+                    item.optJSONObject("access")?.optBoolean("stream", true) == false ||
+                    item.optString("track_cid").isBlank() || item.isNull("track_cid")) continue
                 val images = item.optJSONObject("artwork")
                 val cover = listOf("480x480", "150x150").firstNotNullOfOrNull { images?.optString(it)?.let(::https) }
                 val artist = item.optJSONObject("user")?.optString("name")?.trim().orEmpty()
                 add(OnlineTrack(id, name, artist.ifBlank { "Audius" }, item.optLong("duration") * 1000, cover,
                     downloadable = item.optBoolean("is_downloadable") && !item.optBoolean("is_download_gated")
+                        && item.optJSONObject("access")?.optBoolean("download", true) != false
                         && item.isNull("download_conditions"), genre = item.optString("genre").takeUnless { it == "null" }.orEmpty()))
             }
         }
@@ -158,7 +173,7 @@ object OnlineCatalog {
             connectTimeout = 7_000
             readTimeout = 9_000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "NORVAMusic/3.0 (Android music player)")
+            setRequestProperty("User-Agent", "NORVAMusic/3.1 (Android music player)")
         }
         try {
             check(connection.responseCode == HttpURLConnection.HTTP_OK)

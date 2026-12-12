@@ -478,6 +478,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.onlineRows(
         Text("Один из каталогов временно недоступен", color = LocalPalette.current.muted, fontSize = 12.sp)
     }
     streamRows(results.tracks, active, ready, model, downloading, savedIds)
+    if (!results.loading && results.remaining.isNotEmpty()) item {
+        OutlinedButton(onClick = model::moreSearch) { Text("Проверить ещё записи") }
+    }
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.streamRows(
@@ -489,9 +492,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.streamRows(
         val favorites by model.favorites.collectAsStateWithLifecycle()
         val liked = track.key in favorites
         Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(14.dp))
-            .clickable(enabled = ready) { model.stream(track, tracks.take(100).let {
-                if (track in it) it else listOf(track) + it
-            }) }.padding(7.dp), verticalAlignment = Alignment.CenterVertically) {
+            .clickable(enabled = ready) { val index = tracks.indexOfFirst { it.key == track.key }
+                if (index >= 0) model.stream(track, tracks.drop((index - 20).coerceAtLeast(0)).take(100)) }.padding(7.dp), verticalAlignment = Alignment.CenterVertically) {
             Art(rememberCover(track.key, track.artwork), Modifier.size(49.dp), small = true)
             Column(Modifier.weight(1f).padding(horizontal = 9.dp)) {
                 Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold,
@@ -500,6 +502,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.streamRows(
                     overflow = TextOverflow.Ellipsis, color = p.muted, fontSize = 12.sp)
                 if (track.attribution.isNotBlank()) Text(track.attribution.substringBefore(" · "),
                     color = p.muted, fontSize = 10.sp, maxLines = 1)
+            }
+            IconButton(enabled = ready, onClick = { model.enqueue(track) },
+                modifier = Modifier.size(38.dp).semanticsLabel("В очередь ${track.title}")) {
+                Icon(Icons.Default.Add, null, tint = p.accent, modifier = Modifier.size(19.dp))
             }
             IconButton(onClick = { model.favorite(track.key, !liked) },
                 modifier = Modifier.size(38.dp).semanticsLabel(if (liked) "Убрать из избранного" else "В избранное")) {
@@ -580,6 +586,34 @@ private fun PlayerScreen(playback: Playback, track: Track?, cover: Cover?, model
         confirmButton = { TextButton(onClick = { showSound = false }) { Text("Готово") } })
     val online = playback.id?.let { it.startsWith("audius:") || it.startsWith("commons:") } == true
     val scene = LocalGlass.current
+    var showQueue by rememberSaveable { mutableStateOf(false) }
+    if (showQueue) {
+        val entries by model.queueEntries.collectAsStateWithLifecycle()
+        val scroll = rememberLazyListState(initialFirstVisibleItemIndex = playback.index.coerceAtLeast(0))
+        AlertDialog(onDismissRequest = { showQueue = false },
+            title = { Text("Очередь · ${entries.size}") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 430.dp), state = scroll) {
+                    items(entries.size) { index ->
+                        val entry = entries[index]
+                        val current = index == playback.index
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f).clickable {
+                                model.choose(index, entry.id)
+                                showQueue = false
+                            }.padding(vertical = 10.dp)) {
+                                Text("${index + 1}  ${entry.title}", color = if (current) p.accent else p.text,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(entry.artist, color = p.muted, fontSize = 12.sp, maxLines = 1)
+                            }
+                            if (!current) IconButton(onClick = { model.removeQueued(index, entry.id) }) {
+                                Icon(Icons.Default.Close, "Удалить из очереди ${entry.title}")
+                            }
+                        }
+                    }
+                }
+            }, confirmButton = { TextButton(onClick = { showQueue = false }) { Text("Готово") } })
+    }
     var showCredits by rememberSaveable { mutableStateOf(false) }
     if (showCredits) AlertDialog(onDismissRequest = { showCredits = false },
         title = { Text("Об источнике") }, text = { Text(playback.source) },
@@ -620,6 +654,7 @@ private fun PlayerScreen(playback: Playback, track: Track?, cover: Cover?, model
                     Text("СЕЙЧАС ИГРАЕТ", color = p.accent, fontSize = 11.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
                     Text(playback.source.substringBefore(" · ").ifBlank { "NØRVA Music" }, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                TextButton(onClick = { showQueue = true }) { Text("Очередь") }
                 if (playback.source.contains("https://")) TextButton(onClick = { showCredits = true }) { Text("Лицензия") }
                 else if (!online) TextButton(onClick = { showLyrics = !showLyrics }) { Text(if (showLyrics) "Обложка" else "Текст") }
             }

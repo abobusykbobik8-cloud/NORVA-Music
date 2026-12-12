@@ -134,4 +134,19 @@ class EngineTest {
             assertTrue(Waveform.spectrum.bass > Waveform.spectrum.treble)
         } finally { Waveform.visible = false }
     }
+    @Test fun streamHeadersRejectMetadataAndHtml() {
+        assertFalse(audioHeader("<html>error</html>".toByteArray()))
+        assertFalse(audioHeader("""{"title":"not audio"}""".toByteArray()))
+        assertTrue(audioHeader("fLaC12345678".toByteArray()))
+        assertTrue(audioHeader("OggS12345678".toByteArray()))
+        assertTrue(audioHeader("ID3\u000412345678".toByteArray()))
+    }
+
+    @Test fun refuseShortenedAudioButAllowShortOriginals() {
+        assertTrue(truncated(184000, 30000))
+        assertTrue(truncated(42000, 30000))
+        assertFalse(truncated(15000, 14580))
+        assertFalse(truncated(220000, 219640))
+        assertFalse(truncated(0, 90000))
+    }
 }

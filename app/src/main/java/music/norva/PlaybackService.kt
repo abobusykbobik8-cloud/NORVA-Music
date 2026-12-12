@@ -81,8 +81,15 @@ class PlaybackService : MediaSessionService() {
                     }
                 }
                 override fun onEvents(player: Player, events: Player.Events) {
-                    if (!player.isPlaying) return
                     val item = player.currentMediaItem ?: return
+                    val expected = item.requestMetadata.extras?.getLong("expectedMs") ?: 0L
+                    if (player.playbackState == Player.STATE_READY && truncated(expected, player.duration)) {
+                        player.stop()
+                        android.widget.Toast.makeText(this@PlaybackService,
+                            "Источник вернул неполную запись", android.widget.Toast.LENGTH_LONG).show()
+                        return
+                    }
+                    if (!player.isPlaying) return
                     val id = item.mediaId
                     this@PlaybackService.duration = player.duration.coerceAtLeast(0)
                     if (listening?.mediaId == id && audibleSince == 0L) audibleSince = SystemClock.elapsedRealtime()
@@ -160,11 +167,13 @@ class PlaybackService : MediaSessionService() {
         override fun onAddMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo,
             mediaItems: List<androidx.media3.common.MediaItem>): ListenableFuture<List<androidx.media3.common.MediaItem>> {
             if (controller.packageName != packageName) return super.onAddMediaItems(session, controller, mediaItems)
-            return Futures.immediateFuture(mediaItems.mapNotNull { item ->
+            val resolved = mediaItems.map { item ->
                 val uri = OnlineCatalog.streamUri(item.mediaId, item.requestMetadata.mediaUri?.toString())
                     ?: android.net.Uri.parse(item.mediaId).takeIf { it.scheme == "content" }
-                uri?.let { item.buildUpon().setUri(it).build() }
-            })
+                if (uri == null) return Futures.immediateFailedFuture(IllegalArgumentException("Invalid media ID"))
+                item.buildUpon().setUri(uri).build()
+            }
+            return Futures.immediateFuture(resolved)
         }
 
         override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,
