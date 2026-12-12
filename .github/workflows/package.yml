@@ -1,0 +1,19 @@
+name: Publish signed NØRVA Music 3.2
+on:
+  push:
+    branches: [package-seasons-32]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - run: sha256sum -c SHA256SUMS
+        working-directory: delivery
+      - run: |
+          gh release create v3.2.0 delivery/NORVA-Music.apk delivery/SHA256SUMS --target "$(git rev-parse HEAD^)" --latest --title 'NØRVA Music 3.2 · Поиск и сезоны' --notes 'Версия 3.2.0 (versionCode 7). Добавлены поиск по транслитерации, коллекции Internet Archive, сезонное оформление, режимы баса и отступы для системных панелей. Для установки поверх 3.1 скачайте NORVA-Music.apk. Сборка debug с прежней подписью.'
+        env:
+          GH_TOKEN: ${{ github.token }}
