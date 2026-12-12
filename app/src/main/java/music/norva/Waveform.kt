@@ -23,6 +23,10 @@ object Waveform : TeeAudioProcessor.AudioBufferSink {
     private val real = DoubleArray(N)
     private val imaginary = DoubleArray(N)
     private val window = DoubleArray(N) { .5 - .5 * cos(2 * PI * it / (N - 1)) }
+    private val binsByFrequency = IntArray(N / 2)
+    private val bands = IntArray(N / 2)
+    private val power = DoubleArray(3)
+    @Volatile var eco = false
     private var frameBytes = 0
     private var rate = 48000
     private var count = 0
@@ -31,6 +35,12 @@ object Waveform : TeeAudioProcessor.AudioBufferSink {
     override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
         frameBytes = if (encoding == C.ENCODING_PCM_16BIT) channelCount * 2 else 0
         rate = sampleRateHz.coerceAtLeast(1)
+        for (i in binsByFrequency.indices) {
+            val hz = i.toDouble() * rate / N
+            binsByFrequency[i] = if (hz in 25.0..16000.0)
+                (ln(hz / 25) / ln(640.0) * BARS).toInt().coerceIn(0, BARS - 1) else -1
+            bands[i] = when { hz < 180 -> 0; hz < 2200 -> 1; else -> 2 }
+        }
         count = 0
         gap = 0
         spectrum = silence
@@ -56,7 +66,7 @@ object Waveform : TeeAudioProcessor.AudioBufferSink {
             if (count == N) {
                 analyze()
                 count = 0
-                gap = if (visible) 0 else rate - N
+                gap = when { !visible -> rate - N; eco -> rate / 10 - N; else -> 0 }
             }
         }
     }
@@ -102,14 +112,12 @@ object Waveform : TeeAudioProcessor.AudioBufferSink {
             width *= 2
         }
         val bins = FloatArray(BARS)
-        val power = DoubleArray(3)
+        power.fill(0.0)
         for (i in 1 until N / 2) {
-            val hz = i.toDouble() * rate / N
-            if (hz < 25 || hz > 16000) continue
+            val bin = binsByFrequency[i]
+            if (bin < 0) continue
             val energy = (real[i] * real[i] + imaginary[i] * imaginary[i]) / (N * N)
-            val band = when { hz < 180 -> 0; hz < 2200 -> 1; else -> 2 }
-            power[band] += energy
-            val bin = (ln(hz / 25) / ln(16000.0 / 25) * BARS).toInt().coerceIn(0, BARS - 1)
+            power[bands[i]] += energy
             bins[bin] = max(bins[bin], (sqrt(energy) * 10).toFloat().coerceAtMost(1f))
         }
         val previous = spectrum

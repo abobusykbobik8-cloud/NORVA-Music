@@ -10,10 +10,18 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.*
 
+// Keep the first five preference keys and the old preset layout intact.
+internal val eqCenters = listOf(60, 230, 910, 3600, 14000, 31, 120, 460, 1800, 7200)
+internal fun expandPreset(raw: List<Int>): List<Int>? = when (raw.size) {
+    8 -> raw.take(5) + List(5) { 0 } + raw.drop(5) + 10
+    14 -> raw
+    else -> null
+}
+
 @OptIn(UnstableApi::class)
 class EqualizerProcessor : BaseAudioProcessor() {
-    private val frequencies = listOf(60, 230, 910, 3600, 14000, 85, 110, 11000)
-    @Volatile private var gains = List(8) { 0.0 }
+    private val frequencies = eqCenters + listOf(85, 110, 11000)
+    @Volatile private var gains = List(13) { 0.0 } + 1.0
     @Volatile private var normalize = false
     private var averagePower = .024
     private var automaticGain = 1.0
@@ -23,10 +31,11 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
     fun configure(preferences: SharedPreferences) {
         val enabled = preferences.getBoolean("eqEnabled", false)
-        val eq = List(5) { if (enabled) preferences.getInt("eq$it", 0).coerceIn(-10, 10).toDouble() else 0.0 }
+        val eq = List(eqCenters.size) { if (enabled) preferences.getInt("eq$it", 0).coerceIn(-10, 10).toDouble() else 0.0 }
         gains = eq + listOf(preferences.getInt("bass", 0).coerceIn(0, 100) * .10,
             preferences.getInt("lowTone", 0).coerceIn(-8, 8).toDouble(),
-            preferences.getInt("highTone", 0).coerceIn(-8, 8).toDouble())
+            preferences.getInt("highTone", 0).coerceIn(-8, 8).toDouble(),
+            preferences.getInt("eqQ", 10).coerceIn(5, 35) / 10.0)
         normalize = preferences.getBoolean("normalize", false)
     }
 
@@ -49,9 +58,9 @@ class EqualizerProcessor : BaseAudioProcessor() {
             filters = frequencies.mapIndexedNotNull { i, frequency ->
                 val gain = requested[i]
                 if (gain == 0.0 || frequency >= rate * .48) null
-                else Band(frequency, gain, rate, channels, if (i == 5) .55 else 1.0)
+                else Band(frequency, gain, rate, channels, when (i) { 10 -> .55; in eqCenters.indices -> requested.last(); else -> 1.0 })
             }
-            headroom = 10.0.pow(-requested.filter { it > 0 }.sum().coerceAtMost(18.0) / 20.0)
+            headroom = 10.0.pow(-requested.dropLast(1).filter { it > 0 }.sum().coerceAtMost(18.0) / 20.0)
             applied = requested
         }
         val output = replaceOutputBuffer(inputBuffer.remaining()).order(ByteOrder.LITTLE_ENDIAN)
@@ -71,7 +80,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
                         samples++
                     }
                     var value = sample * headroom * if (auto) automaticGain else 1.0
-                    for (filter in filters) value = filter.process(value, channel)
+                    for (i in filters.indices) value = filters[i].process(value, channel)
                     output.putShort(value.coerceIn(-32768.0, 32767.0).roundToInt().toShort())
                 }
             }

@@ -16,12 +16,19 @@ object TasteRanker {
         (if (id in favorites) 5.0 else 0.0) + ln(1.0 + taste.seconds / 30.0) +
             min(taste.starts, 8) * .32 + taste.completion * 1.8 - min(taste.skips, 8) * 1.3
 
+    // Retain explicit likes and halve the influence of implicit feedback every 45 days.
+    private fun weight(id: String, item: Taste, favorites: Set<String>, now: Long): Double {
+        val days = if (item.last <= 0L) 0.0 else (now - item.last).coerceAtLeast(0L) / 86400000.0
+        return affinity(id, item, emptySet()) * .5.pow(days / 45) + if (id in favorites) 5.0 else 0.0
+    }
+
     private fun key(text: String) = text.trim().lowercase(Locale.ROOT)
 
     fun seeds(memory: Map<String, Taste>, favorites: Set<String>): List<String> {
+        val now = System.currentTimeMillis()
         val categories = linkedMapOf<String, Double>()
         memory.forEach { (id, taste) ->
-            val weight = affinity(id, taste, favorites)
+            val weight = weight(id, taste, favorites, now)
             for (name in listOf(taste.genre, taste.artist)) {
                 if (name.isBlank() || name in setOf("Audius", "Wikimedia Commons", "Неизвестный исполнитель")) continue
                 categories[name] = categories.getOrDefault(name, 0.0) + weight
@@ -31,11 +38,12 @@ object TasteRanker {
     }
 
     fun rank(candidates: List<OnlineTrack>, memory: Map<String, Taste>, favorites: Set<String>): List<OnlineTrack> {
+        val now = System.currentTimeMillis()
         val artists = hashMapOf<String, Double>()
         val genres = hashMapOf<String, Double>()
         val sound = DoubleArray(3)
         memory.forEach { (id, item) ->
-            val weight = affinity(id, item, favorites)
+            val weight = weight(id, item, favorites, now)
             if (item.artist.isNotBlank()) artists.merge(key(item.artist), weight, Double::plus)
             if (item.genre.isNotBlank()) genres.merge(key(item.genre), weight, Double::plus)
             if (weight > 0 && item.samples > 0) {
@@ -53,11 +61,16 @@ object TasteRanker {
                 val length = sqrt(item.bass * item.bass + item.mid * item.mid + item.treble * item.treble)
                 if (length > 0) (sound[0] * item.bass + sound[1] * item.mid + sound[2] * item.treble) / (norm * length) else 0.0
             } else 0.0
-            val novelty = if (item == null) 1.5 else -.2 * min(item.starts, 10)
+            val recent = item != null && item.last > 0 && now - item.last in 0L..1800000L
+            val novelty = when {
+                item == null -> 1.5
+                recent -> -3.0
+                else -> -.2 * min(item.starts, 10)
+            }
             return artist.coerceIn(-7.0, 7.0) * .55 + genre.coerceIn(-10.0, 10.0) * .72 +
                 sonic * 2.5 + novelty - (item?.skips ?: 0) * 1.15
         }
-        val sorted = candidates.distinctBy { it.key }.sortedByDescending(::score)
+        val sorted = candidates.distinctBy { it.key }.map { it to score(it) }.sortedByDescending { it.second }.map { it.first }
         val counts = hashMapOf<String, Int>()
         return sorted.partition { counts.merge(key(it.artist), 1, Int::plus)!! <= 2 }.let { it.first + it.second }
     }

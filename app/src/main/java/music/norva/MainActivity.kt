@@ -136,7 +136,9 @@ private fun Norva(model: MusicModel) {
     val currentLifecycle by lifecycle.currentStateFlow.collectAsStateWithLifecycle(
         minActiveState = androidx.lifecycle.Lifecycle.State.CREATED)
     val foreground = currentLifecycle.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
-    val glassScene = rememberGlassScene(graphics, rgb, motion, playback.playing, visualizer, foreground)
+    val effective = adaptiveOptions(graphics, foreground)
+    val lens = lensTexture(cover?.bitmap, effective.graphics)
+    val glassScene = rememberGlassScene(effective, rgb, motion, playback.playing, visualizer, foreground)
 
     val p = themes[theme]
     val view = LocalView.current
@@ -145,7 +147,7 @@ private fun Norva(model: MusicModel) {
             if (Build.VERSION.SDK_INT >= 30) {
                 val display = context.display
                 val mode = display?.mode
-                val target = when (graphics.graphics) {
+                val target = when (effective.graphics) {
                     GraphicsMode.Eco, GraphicsMode.Balanced -> 60f
                     GraphicsMode.Ultra, GraphicsMode.Extreme -> 120f
                 }
@@ -167,7 +169,7 @@ private fun Norva(model: MusicModel) {
     }
     val tint = cover?.color?.let { lerp(p.surface, Color(it), if (theme == 1) .18f else .38f) } ?: p.surface
     val animatedTint by animateColorAsState(tint, if (motion) tween(440) else snap(), label = "Цвет обложки")
-    CompositionLocalProvider(LocalPalette provides p, LocalGlass provides glassScene) {
+    CompositionLocalProvider(LocalPalette provides p, LocalGlass provides glassScene, LocalLens provides lens) {
         MaterialTheme(colorScheme = (if (theme == 1) lightColorScheme() else darkColorScheme()).copy(
             primary = p.accent, onPrimary = p.onAccent, onSurface = p.text, onSurfaceVariant = p.muted,
             background = p.bg, surface = p.surface, surfaceContainerHigh = p.surface,
@@ -175,7 +177,7 @@ private fun Norva(model: MusicModel) {
         )) {
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(animatedTint, p.bg, p.bg)))) {
                 val backdrop = Modifier.fillMaxSize().reactiveBackdrop()
-                    .then(if (graphics.graphics.blur > 0) Modifier.blur(graphics.graphics.blur.dp) else Modifier)
+                    .then(if (effective.graphics.blur > 0) Modifier.blur(effective.graphics.blur.dp) else Modifier)
                 if (cover != null) {
                     Image(cover.bitmap.asImageBitmap(), null, backdrop,
                         alpha = if (theme == 1) .17f else .33f, contentScale = ContentScale.Crop)
@@ -207,7 +209,7 @@ private fun Norva(model: MusicModel) {
                     }) { padding ->
                     AnimatedContent(if (openPlayer) 5 else tab, modifier = Modifier.padding(padding),
                         transitionSpec = {
-                            if (motion && graphics.graphics != GraphicsMode.Eco)
+                            if (motion && effective.graphics != GraphicsMode.Eco)
                                 (androidx.compose.animation.fadeIn(tween(210)) + androidx.compose.animation.scaleIn(tween(310), .965f)) togetherWith
                                     (androidx.compose.animation.fadeOut(tween(150)) + androidx.compose.animation.scaleOut(tween(200), 1.025f))
                             else androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
@@ -347,7 +349,7 @@ private fun Norva(model: MusicModel) {
 @Composable
 private fun Modifier.glass(shape: RoundedCornerShape = panel): Modifier {
     val p = LocalPalette.current
-    return clip(shape).glassTouch().background(Brush.linearGradient(listOf(
+    return liquidPanel(if (shape == panel) 24 else 14).clip(shape).glassTouch().background(Brush.linearGradient(listOf(
         Color.White.copy(alpha = .21f), p.surface.copy(alpha = .56f), p.surface.copy(alpha = .30f)
     ))).border(1.dp, p.text.copy(alpha = .16f), shape).lightFrame(if (shape == panel) 24 else 14)
 }
@@ -799,7 +801,9 @@ private fun Settings(model: MusicModel, theme: Int, setTheme: (Int) -> Unit, mot
             SwitchRow("Визуализатор", visualizer, setVisualizer)
             SwitchRow("ARGB-обводка", rgb, setRgb)
             SwitchRow("Тактильная отдача", graphics.haptics) { setGraphics(graphics.copy(haptics = it)) }
-            Text("Графика")
+            Text("Liquid Glass 2.0")
+            val actual = LocalGlass.current.options.graphics
+            if (actual != graphics.graphics) Text("Защита от нагрева · ${actual.title}")
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 GraphicsMode.entries.forEach { mode ->
                     FilterChip(graphics.graphics == mode, { setGraphics(graphics.copy(graphics = mode)) }, { Text(mode.title) })
@@ -845,7 +849,8 @@ private fun SoundControls(model: MusicModel) {
     val p = LocalPalette.current
     var enabled by rememberSaveable { mutableStateOf(model.prefs.getBoolean("eqEnabled", false)) }
     var bass by rememberSaveable { mutableFloatStateOf(model.prefs.getInt("bass", 0).toFloat()) }
-    val levels = remember { mutableStateListOf(*Array(5) { model.prefs.getInt("eq$it", 0).toFloat() }) }
+    val levels = remember { mutableStateListOf(*Array(eqCenters.size) { model.prefs.getInt("eq$it", 0).toFloat() }) }
+    var quality by remember { mutableFloatStateOf(model.prefs.getInt("eqQ", 10) / 10f) }
     var normalize by remember { mutableStateOf(model.prefs.getBoolean("normalize", false)) }
     var lowTone by remember { mutableFloatStateOf(model.prefs.getInt("lowTone", 0).toFloat()) }
     var highTone by remember { mutableFloatStateOf(model.prefs.getInt("highTone", 0).toFloat()) }
@@ -856,18 +861,19 @@ private fun SoundControls(model: MusicModel) {
     val factory = mapOf("Ровный" to listOf(0,0,0,0,0,0,0,0),
         "Бас" to listOf(5,3,0,-1,0,55,2,0), "Вокал" to listOf(-3,-1,3,4,0,0,0,1),
         "Чистый верх" to listOf(-1,0,1,3,5,0,0,2))
-    fun applyPreset(values: List<Int>) {
-        if (values.size != 8) return
-        val editor = model.prefs.edit().putBoolean("eqEnabled", true)
+    fun applyPreset(raw: List<Int>) {
+        val values = expandPreset(raw) ?: return
+        quality = values.last() / 10f
+        val editor = model.prefs.edit().putBoolean("eqEnabled", true).putInt("eqQ", values.last())
         enabled = true
         for (i in levels.indices) {
             levels[i] = values[i].toFloat()
             editor.putInt("eq$i", values[i])
         }
-        bass = values[5].toFloat()
-        lowTone = values[6].toFloat()
-        highTone = values[7].toFloat()
-        editor.putInt("bass", values[5]).putInt("lowTone", values[6]).putInt("highTone", values[7]).apply()
+        bass = values[10].toFloat()
+        lowTone = values[11].toFloat()
+        highTone = values[12].toFloat()
+        editor.putInt("bass", values[10]).putInt("lowTone", values[11]).putInt("highTone", values[12]).apply()
         model.updateEffects()
     }
     val presets = remember {
@@ -877,7 +883,7 @@ private fun SoundControls(model: MusicModel) {
     if (createPreset) AlertDialog(onDismissRequest = { createPreset = false }, title = { Text("Свой пресет") },
         text = { OutlinedTextField(presetName, { presetName = it.take(35) }, label = { Text("Название") }, singleLine = true) },
         confirmButton = { TextButton(enabled = presetName.isNotBlank(), onClick = {
-            val values = levels.map(Float::roundToInt) + listOf(bass.roundToInt(), lowTone.roundToInt(), highTone.roundToInt())
+            val values = levels.map(Float::roundToInt) + listOf(bass.roundToInt(), lowTone.roundToInt(), highTone.roundToInt(), (quality * 10).roundToInt())
             presets.put(presetName.trim(), org.json.JSONArray(values))
             model.prefs.edit().putString("soundPresets", presets.toString()).apply()
             createPreset = false
@@ -896,7 +902,7 @@ private fun SoundControls(model: MusicModel) {
                         presets.keys().asSequence().toList().forEach { name ->
                             DropdownMenuItem(text = { Text(name) }, onClick = {
                                 val values = presets.optJSONArray(name)
-                                if (values != null && values.length() == 8) applyPreset(List(8) { values.optInt(it) })
+                                if (values != null) applyPreset(List(values.length()) { values.optInt(it) })
                                 menu = false
                             })
                         }
@@ -909,7 +915,17 @@ private fun SoundControls(model: MusicModel) {
                 model.prefs.edit().putBoolean("eqEnabled", it).apply()
                 model.updateEffects()
             }
-            listOf("60 Гц", "230 Гц", "910 Гц", "3,6 кГц", "14 кГц").forEachIndexed { index, hz ->
+            val spectrum = LocalGlass.current.spectrum
+            val active by remember(spectrum) { derivedStateOf { spectrum.value !== Waveform.silence } }
+            if (active) Visualizer(true)
+            Text("Добротность Q · %.1f".format(quality), color = p.muted)
+            Slider(quality, { quality = it }, enabled = enabled, valueRange = .5f..3.5f,
+                steps = 29, onValueChangeFinished = {
+                    model.prefs.edit().putInt("eqQ", (quality * 10).roundToInt()).apply()
+                    model.updateEffects()
+                })
+            eqCenters.indices.sortedBy { eqCenters[it] }.forEach { index ->
+                val hz = "${eqCenters[index]} Гц"
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(hz, Modifier.width(66.dp), color = p.muted, fontSize = 12.sp)
                     Slider(levels[index], { levels[index] = it }, Modifier.weight(1f), enabled = enabled,

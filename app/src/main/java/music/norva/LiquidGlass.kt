@@ -65,7 +65,9 @@ data class GlassOptions(
 internal data class GlassScene(
     val options: GlassOptions, val enabled: Boolean, val motion: Boolean,
     val phase: State<Float>, val spectrum: State<Spectrum>
-)
+) {
+    val border = derivedStateOf { brush(Offset.Unspecified, 1f) }
+}
 
 internal val LocalGlass = staticCompositionLocalOf {
     GlassScene(GlassOptions(), true, false, mutableFloatStateOf(0f), mutableStateOf(Waveform.silence))
@@ -82,12 +84,13 @@ internal fun rememberGlassScene(options: GlassOptions, enabled: Boolean, motion:
                 val now = withFrameNanos { it }
                 if (start == 0L) start = now
                 value = ((now - start) / 1e9f * (.075f + options.speed * .007f)) % 1f
-                if (options.graphics == GraphicsMode.Balanced) delay(17)
+                if (options.graphics == GraphicsMode.Balanced) delay(9)
             }
         }
     }
     val analyze = foreground && playing && (visualization || (motion && options.intensity > 0 && options.graphics != GraphicsMode.Eco))
-    DisposableEffect(analyze) {
+    DisposableEffect(analyze, options.graphics) {
+        Waveform.eco = options.graphics == GraphicsMode.Eco
         Waveform.visible = analyze
         onDispose { Waveform.visible = false }
     }
@@ -97,13 +100,13 @@ internal fun rememberGlassScene(options: GlassOptions, enabled: Boolean, motion:
             delay(options.graphics.interval)
         } else value = Waveform.silence
     }
-    return remember(options, enabled, motion, phase, spectrum) {
+    return remember(options, enabled, motion, foreground, phase, spectrum) {
         GlassScene(options, enabled, motion && foreground, phase, spectrum)
     }
 }
 
 private fun GlassScene.brush(center: Offset, alpha: Float): Brush {
-    val value = spectrum.value
+    val value = if (motion && options.intensity > 0 && options.graphics != GraphicsMode.Eco) spectrum.value else Waveform.silence
     val reactive = if (motion) options.intensity / 100f else 0f
     val head = phase.value * 360f
     val colors = when (options.light) {
@@ -118,7 +121,7 @@ private fun GlassScene.brush(center: Offset, alpha: Float): Brush {
     }.mapIndexed { i, hue ->
         val gleam = .79f + .21f * sin((phase.value + i * .2f) * 2f * PI.toFloat())
         Color.hsv(hue % 360f, if (options.light == LightMode.Ice) .47f else .80f, gleam,
-            (alpha * options.brightness / 100f * (1 + value.bass * reactive * .5f)).coerceIn(0f, 1f))
+            (alpha * options.brightness / 100f * (.78f + value.bass * reactive * .95f)).coerceIn(0f, 1f))
     }
     return Brush.sweepGradient(colors + colors.first(), center)
 }
@@ -129,10 +132,12 @@ internal fun Modifier.lightFrame(radius: Int, strong: Boolean = false): Modifier
     if (!scene.enabled) return this
     return drawWithContent {
         drawContent()
-        val width = (if (strong) 2.dp else 1.dp).toPx()
+        val pulse = if (scene.motion && scene.options.graphics != GraphicsMode.Eco)
+            scene.spectrum.value.bass * scene.options.intensity * .01f else 0f
+        val width = (if (strong) 2.dp else 1.dp).toPx() * (1f + .56f * pulse)
         val inset = width / 2
         if (size.width > width && size.height > width) {
-            val brush = scene.brush(center, if (strong) 1f else .92f)
+            val brush = scene.border.value
             if (strong && scene.options.graphics != GraphicsMode.Eco) {
                 drawRoundRect(brush, Offset(inset * 3, inset * 3),
                     Size(size.width - inset * 6, size.height - inset * 6), CornerRadius(radius.dp.toPx()),

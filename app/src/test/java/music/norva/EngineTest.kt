@@ -77,4 +77,61 @@ class EngineTest {
         assertTrue(amplitude(85, 65) / amplitude(4000, 65) > 1.8)
         assertEquals(amplitude(85, 0), amplitude(4000, 0), 55.0)
     }
+
+    @Test fun oldPresetsKeepToneControlsAndOriginalBands() {
+        val old = listOf(1,2,3,4,5,60,7,-2)
+        val current = expandPreset(old)!!
+        assertEquals(listOf(1,2,3,4,5,0,0,0,0,0,60,7,-2,10), current)
+        assertEquals(current, expandPreset(current))
+        assertNull(expandPreset(emptyList()))
+    }
+
+    @Test fun heatNeverRaisesRequestedQuality() {
+        for (mode in GraphicsMode.entries) {
+            assertEquals(mode, thermalMode(mode, 0))
+            assertEquals(minOf(mode, GraphicsMode.Balanced), thermalMode(mode, 2))
+            for (status in 3..6) assertEquals(GraphicsMode.Eco, thermalMode(mode, status))
+        }
+    }
+
+    @Test fun recentInterestOutranksOldGenre() {
+        val now = System.currentTimeMillis()
+        val a = OnlineTrack("1","One","a",5000,null,genre="Folk")
+        val b = OnlineTrack("2","Two","b",5000,null,genre="Jazz")
+        val profile = mapOf("old" to Taste("x","Folk",400f,last=now-180L*86400000),
+            "new" to Taste("y","Jazz",120f,last=now))
+        assertEquals(b, TasteRanker.rank(listOf(a,b),profile,emptySet()).first())
+        assertEquals(a, TasteRanker.rank(listOf(a,b),profile,setOf("old")).first())
+    }
+
+    @Test fun measureStereoDspAndSpectrum() {
+        val prefs = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences::class.java)) { _, method, args ->
+            when (method.name) {
+                "getBoolean" -> true
+                "getInt" -> when(args[0]) { "eqQ" -> 14; "bass" -> 40; else -> 2 }
+                else -> error(method.name)
+            }
+        } as SharedPreferences
+        val dsp = EqualizerProcessor()
+        dsp.configure(prefs)
+        dsp.configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_16BIT))
+        dsp.flush()
+        val input = tone(120, 2048, 2)
+        Waveform.visible = true
+        Waveform.flush(48000, 2, C.ENCODING_PCM_16BIT)
+        try {
+            fun process() {
+                input.rewind()
+                dsp.queueInput(input)
+                val result = dsp.output
+                assertEquals(8192, result.remaining())
+                Waveform.handleBuffer(result)
+            }
+            repeat(50) { process() }
+            val start = System.nanoTime()
+            repeat(750) { process() }
+            println("32 seconds stereo DSP + FFT in ${(System.nanoTime()-start)/1000000} ms")
+            assertTrue(Waveform.spectrum.bass > Waveform.spectrum.treble)
+        } finally { Waveform.visible = false }
+    }
 }

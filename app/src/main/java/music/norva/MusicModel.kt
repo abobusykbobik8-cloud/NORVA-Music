@@ -235,7 +235,9 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
                     feedOffsets[""] = fallback + 40
                 }
                 rememberStreams(batch)
-                val ordered = TasteRanker.rank(batch.filter { it.key !in seen }, profile, likes)
+                val ordered = withContext(Dispatchers.Default) {
+                    TasteRanker.rank(batch.filter { it.key !in seen }, profile, likes)
+                }
                 recommendations.value = OnlineResults(tracks = (existing + ordered).takeLast(600), failed = ordered.isEmpty())
             } catch (cancelled: CancellationException) {
                 throw cancelled

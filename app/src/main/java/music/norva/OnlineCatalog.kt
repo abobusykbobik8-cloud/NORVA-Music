@@ -158,7 +158,7 @@ object OnlineCatalog {
             connectTimeout = 7_000
             readTimeout = 9_000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "NORVAMusic/4.0 (Android music player)")
+            setRequestProperty("User-Agent", "NORVAMusic/3.0 (Android music player)")
         }
         try {
             check(connection.responseCode == HttpURLConnection.HTTP_OK)
