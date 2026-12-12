@@ -61,9 +61,14 @@ internal fun lensTexture(cover: Bitmap?, mode: GraphicsMode): Bitmap? {
         value = withContext(Dispatchers.Default) {
             val src = cover ?: BitmapFactory.decodeResource(resources, R.drawable.norva_cover,
                 BitmapFactory.Options().apply { inSampleSize = 4 })
-            val scale = 48f / maxOf(src.width, src.height)
-            Bitmap.createScaledBitmap(src, (src.width * scale).toInt().coerceAtLeast(1),
-                (src.height * scale).toInt().coerceAtLeast(1), true)
+            // Progressive 2x reduction averages neighbouring texels before each decimation.
+            var result = src
+            while (maxOf(result.width, result.height) > 48) {
+                val factor = maxOf(.5f, 48f / maxOf(result.width, result.height))
+                result = Bitmap.createScaledBitmap(result, (result.width * factor).toInt().coerceAtLeast(1),
+                    (result.height * factor).toInt().coerceAtLeast(1), true)
+            }
+            result
         }
     }
     return texture
