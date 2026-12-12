@@ -1,0 +1,19 @@
+name: Publish signed NØRVA Music 3.1
+on:
+  push:
+    branches: [package-audio-31]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - run: sha256sum -c SHA256SUMS
+        working-directory: delivery
+      - run: |
+          gh release create v3.1.0 delivery/NORVA-Music.apk delivery/SHA256SUMS --target "$(git rev-parse HEAD^)" --latest --title 'NØRVA Music 3.1 · Онлайн-плеер' --notes 'Версия 3.1.0 (versionCode 6). Встроенные потоки Audius и Wikimedia Commons, проверка аудио, очередь Media3, автоматический переход, загрузка разрешённых записей и офлайн-проверка. Для установки поверх 3.0 скачайте NORVA-Music.apk. Сборка debug с прежней подписью.'
+        env:
+          GH_TOKEN: ${{ github.token }}
