@@ -34,7 +34,10 @@ adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb install -g app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -W -n music.norva/.MainActivity
+set +e
 wait_text 'Настройки'
+(
+set -e
 ui tapbottom 'Настройки'
 wait_text 'Зима'
 ui tap 'Белая' wait 1 tap 'Зима' wait 2 shot screenshots/winter.png
@@ -48,6 +51,9 @@ ui tap 'Bass Boost' wait 1 shot screenshots/bass.png
 adb shell run-as music.norva cat shared_prefs/preferences.xml | grep 'name="bass" value="60"'
 ui tap 'Обычный' wait 1
 adb shell run-as music.norva cat shared_prefs/preferences.xml | grep 'name="bass" value="0"'
+)
+settings_status=$?
+set -e
 adb shell am force-stop music.norva
 adb shell am start -W -n music.norva/.MainActivity -a android.intent.action.SEARCH --es query Земфира
 wait_text 'В очередь' || true
@@ -64,3 +70,4 @@ ui dump | tee english.txt
 ui shot screenshots/english.png
 grep -i 'Last Christmas' english.txt
 grep -F 'В очередь' russian.txt
+exit "$settings_status"
