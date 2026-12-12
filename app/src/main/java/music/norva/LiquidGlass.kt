@@ -63,14 +63,14 @@ data class GlassOptions(
 }
 
 internal data class GlassScene(
-    val options: GlassOptions, val enabled: Boolean, val motion: Boolean,
+    val options: GlassOptions, val enabled: Boolean, val motion: Boolean, val playing: Boolean,
     val phase: State<Float>, val spectrum: State<Spectrum>
 ) {
     val border = derivedStateOf { brush(Offset.Unspecified, 1f) }
 }
 
 internal val LocalGlass = staticCompositionLocalOf {
-    GlassScene(GlassOptions(), true, false, mutableFloatStateOf(0f), mutableStateOf(Waveform.silence))
+    GlassScene(GlassOptions(), true, false, false, mutableFloatStateOf(0f), mutableStateOf(Waveform.silence))
 }
 
 @Composable
@@ -100,8 +100,8 @@ internal fun rememberGlassScene(options: GlassOptions, enabled: Boolean, motion:
             delay(options.graphics.interval)
         } else value = Waveform.silence
     }
-    return remember(options, enabled, motion, foreground, phase, spectrum) {
-        GlassScene(options, enabled, motion && foreground, phase, spectrum)
+    return remember(options, enabled, motion, foreground, playing, phase, spectrum) {
+        GlassScene(options, enabled, motion && foreground, playing, phase, spectrum)
     }
 }
 
@@ -198,7 +198,7 @@ internal fun Modifier.glassTouch(haptic: Boolean = false): Modifier {
 internal fun Modifier.reactiveBackdrop(): Modifier {
     val scene = LocalGlass.current
     val high = scene.options.graphics == GraphicsMode.Ultra || scene.options.graphics == GraphicsMode.Extreme
-    return if (Build.VERSION.SDK_INT >= 33 && high && scene.motion) this.then(shaderLayer(scene)) else this
+    return if (Build.VERSION.SDK_INT >= 33 && high && scene.motion && scene.playing && scene.options.intensity > 0) this.then(shaderLayer(scene)) else this
 }
 
 @RequiresApi(33)

@@ -61,7 +61,7 @@ internal fun lensTexture(cover: Bitmap?, mode: GraphicsMode): Bitmap? {
         value = withContext(Dispatchers.Default) {
             val src = cover ?: BitmapFactory.decodeResource(resources, R.drawable.norva_cover,
                 BitmapFactory.Options().apply { inSampleSize = 4 })
-            val scale = 96f / maxOf(src.width, src.height)
+            val scale = 48f / maxOf(src.width, src.height)
             Bitmap.createScaledBitmap(src, (src.width * scale).toInt().coerceAtLeast(1),
                 (src.height * scale).toInt().coerceAtLeast(1), true)
         }
@@ -110,7 +110,7 @@ private fun lensLayer(scene: GlassScene, image: Bitmap, radius: Int, strength: F
         shader.setFloatUniform("origin", origin.x, origin.y)
         shader.setFloatUniform("radius", radius.dp.toPx())
         shader.setFloatUniform("audio", s.bass * strength, s.mid * strength, s.treble * strength)
-        shader.setFloatUniform("time", scene.phase.value * 6.283185f)
+        shader.setFloatUniform("time", if (scene.playing) scene.phase.value * 6.283185f else 0f)
         drawRect(brush)
     }
 }
@@ -137,8 +137,7 @@ half4 main(float2 p) {
     float2 offset = ray.xy * (r*(0.65+audio.x*0.5)) / max(0.25,-ray.z);
     float scale = max(screen.x/tex.x,screen.y/tex.y);
     float2 uv = (p+origin-screen*0.5+offset)/scale+tex*0.5;
-    half3 tint = (art.eval(uv+float2(1,0)).rgb + art.eval(uv-float2(1,0)).rgb +
-                  art.eval(uv+float2(0,1)).rgb + art.eval(uv-float2(0,1)).rgb)*0.25;
+    half3 tint = art.eval(uv).rgb;
     float3 light = normalize(float3(cos(time),sin(time),0.7));
     float spec = pow(max(0.0,dot(reflect(float3(0,0,-1),n),light)),14.0);
     float fresnel = 0.04+0.96*pow(1.0-n.z,5.0);

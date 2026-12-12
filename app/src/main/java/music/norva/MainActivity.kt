@@ -176,9 +176,13 @@ private fun Norva(model: MusicModel) {
             secondaryContainer = p.surface, onSecondaryContainer = p.text, outline = p.muted
         )) {
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(animatedTint, p.bg, p.bg)))) {
-                val backdrop = Modifier.fillMaxSize().reactiveBackdrop()
+                val backdrop = Modifier.fillMaxSize()
                     .then(if (effective.graphics.blur > 0) Modifier.blur(effective.graphics.blur.dp) else Modifier)
-                if (cover != null) {
+                if (lens != null) {
+                    // Bilinear sampling a prefiltered cover avoids a full-resolution blur pass.
+                    Image(lens.asImageBitmap(), null, Modifier.fillMaxSize().reactiveBackdrop(),
+                        alpha = if (theme == 1) .14f else .29f, contentScale = ContentScale.Crop)
+                } else if (cover != null) {
                     Image(cover.bitmap.asImageBitmap(), null, backdrop,
                         alpha = if (theme == 1) .17f else .33f, contentScale = ContentScale.Crop)
                 } else {
