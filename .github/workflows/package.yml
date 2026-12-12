@@ -1,0 +1,19 @@
+name: Publish signed NØRVA Music 3.0
+on:
+  push:
+    branches: [package-glass-3]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - run: sha256sum -c SHA256SUMS
+        working-directory: delivery
+      - run: |
+          gh release create v3.0.0 delivery/NORVA-Music.apk delivery/SHA256SUMS --target "$(git rev-parse HEAD^)" --latest --title 'NØRVA Music 3.0 · Liquid Glass 2.0' --notes 'Обновление поверх 4.0 (versionCode 5). Новые стеклянные панели в Ultra и Extreme на Android 13+, реакция на бас, защита от перегрева и 10-полосный эквалайзер. Скачайте NORVA-Music.apk и установите поверх предыдущего релиза. Сборка debug с прежней подписью.'
+        env:
+          GH_TOKEN: ${{ github.token }}
