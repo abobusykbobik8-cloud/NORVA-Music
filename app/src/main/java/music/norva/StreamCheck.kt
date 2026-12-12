@@ -31,7 +31,10 @@ internal object StreamCheck {
                         track.takeIf { probe(it) }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (_: Exception) { null }
+                    } catch (e: Exception) {
+                        android.util.Log.w("NorvaCatalog", "${track.provider}: ${e.javaClass.simpleName}")
+                        null
+                    }
                 }
             }
         }.awaitAll().filterNotNull()
@@ -41,11 +44,12 @@ internal object StreamCheck {
         val uri = OnlineCatalog.streamUri(track.key, track.audio) ?: return false
         val http = URL(uri.toString()).openConnection() as HttpURLConnection
         return try {
-            http.connectTimeout = 4000
-            http.readTimeout = 4500
-            http.setRequestProperty("User-Agent", "NORVAMusic/3.1 (Android music player)")
+            http.connectTimeout = 7000
+            http.readTimeout = 8000
+            http.setRequestProperty("User-Agent", "NORVAMusic/3.2 (Android music player)")
             http.setRequestProperty("Range", "bytes=0-511")
             http.setRequestProperty("Accept-Encoding", "identity")
+            android.util.Log.d("NorvaCatalog", "${track.provider} stream: ${http.responseCode}")
             if (http.responseCode !in listOf(200, 206) || http.url.protocol != "https") return false
             val header = ByteArray(12)
             http.inputStream.use { java.io.DataInputStream(it).readFully(header) }

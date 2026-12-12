@@ -181,7 +181,8 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
                 online.value = result
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                android.util.Log.e("NorvaCatalog", e.javaClass.simpleName + " " + e.stackTrace.firstOrNull())
                 online.value = OnlineResults(query = query, failed = true)
             }
         }

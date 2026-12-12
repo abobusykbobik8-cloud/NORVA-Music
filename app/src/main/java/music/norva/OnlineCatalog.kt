@@ -64,7 +64,14 @@ object OnlineCatalog {
         return URL("$API/tracks/${track.id}/download?app_name=NORVA")
     }
 
-    suspend fun search(query: String): OnlineResults = supervisorScope {
+    suspend fun search(query: String): OnlineResults = withContext(Dispatchers.IO) {
+        val first = lookup(query)
+        if (!first.failed || first.remaining.isNotEmpty()) return@withContext first
+        delay(700)
+        lookup(query)
+    }
+
+    private suspend fun lookup(query: String): OnlineResults = supervisorScope {
         val sources = SearchTerms.queries(query).map { term ->
             async(Dispatchers.IO) { fetchOrNull { searchAudius(term, limit = 100) } }
         } + listOf(
@@ -72,6 +79,7 @@ object OnlineCatalog {
             async(Dispatchers.IO) { fetchOrNull { ArchiveMusic.find(query) } }
         )
         val responses = sources.awaitAll()
+        android.util.Log.d("NorvaCatalog", "Source counts: ${responses.map { it?.size }}")
         val relevant = responses.filterNotNull().flatten().distinctBy { it.key }
             .map { it to SearchTerms.score(query, it.title, it.artist) }
             .filter { it.second > 0 }.sortedByDescending { it.second }.map { it.first }
@@ -90,7 +98,8 @@ object OnlineCatalog {
         block()
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        android.util.Log.w("NorvaCatalog", e.javaClass.simpleName)
         null
     }
 
@@ -166,7 +175,10 @@ object OnlineCatalog {
             setRequestProperty("User-Agent", "NORVAMusic/3.2 (Android music player)")
         }
         try {
-            check(connection.responseCode == HttpURLConnection.HTTP_OK)
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                android.util.Log.w("NorvaCatalog", "${uri.host} HTTP ${connection.responseCode}")
+                error("Catalogue unavailable")
+            }
             return connection.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
         } finally {
             connection.disconnect()
