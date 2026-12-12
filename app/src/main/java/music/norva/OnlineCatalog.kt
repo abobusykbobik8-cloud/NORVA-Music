@@ -14,9 +14,10 @@ data class OnlineTrack(
     val downloadable: Boolean = false, val genre: String = "", val audio: String? = null,
     val attribution: String = ""
 ) {
-    val key get() = if (audio == null) "audius:$id" else "commons:$id"
-    val provider get() = if (audio == null) "Audius" else "Wikimedia Commons"
-    val storedId get() = if (audio == null) id else "commons_$id"
+    private val archive get() = audio?.startsWith("https://archive.org/download/") == true
+    val key get() = when { archive -> "archive:$id"; audio == null -> "audius:$id"; else -> "commons:$id" }
+    val provider get() = when { archive -> "Internet Archive"; audio == null -> "Audius"; else -> "Wikimedia Commons" }
+    val storedId get() = if (audio == null) id else key.replace(':', '_')
 
     fun mediaItem() = MediaItem.Builder().setMediaId(key)
         .setUri(requireNotNull(OnlineCatalog.streamUri(key, audio)))
@@ -41,6 +42,12 @@ object OnlineCatalog {
     private val idPattern = Regex("[A-Za-z0-9]{1,32}")
 
     fun streamUri(key: String, audio: String? = null): Uri? {
+        if (key.matches(Regex("archive:[a-f0-9]{32}"))) {
+            return audio?.let(Uri::parse)?.takeIf {
+                it.scheme == "https" && it.authority == "archive.org" && it.pathSegments.size == 3 &&
+                    it.pathSegments.first() == "download" && it.lastPathSegment?.endsWith(".mp3", true) == true
+            }
+        }
         if (key.startsWith("commons:") && key.substringAfter(':').toLongOrNull() != null) {
             return audio?.let(Uri::parse)?.takeIf {
                 it.scheme == "https" && it.host == "upload.wikimedia.org" && it.path.orEmpty().startsWith("/wikipedia/commons/")
@@ -58,16 +65,18 @@ object OnlineCatalog {
     }
 
     suspend fun search(query: String): OnlineResults = supervisorScope {
-        val audius = async(Dispatchers.IO) { fetchOrNull { searchAudius(query) } }
-        val commons = async(Dispatchers.IO) { fetchOrNull { searchCommons(query) } }
-        val a = audius.await()
-        val b = commons.await()
-        val ordered = (a.orEmpty() + b.orEmpty()).distinctBy { it.key }.sortedWith(
-            compareByDescending<OnlineTrack> { relevance(query, it) }.thenBy { it.provider }
+        val sources = SearchTerms.queries(query).map { term ->
+            async(Dispatchers.IO) { fetchOrNull { searchAudius(term, limit = 100) } }
+        } + listOf(
+            async(Dispatchers.IO) { fetchOrNull { searchCommons(query) } },
+            async(Dispatchers.IO) { fetchOrNull { ArchiveMusic.find(query) } }
         )
-        val relevant = ordered.filter { relevance(query, it) >= 70 }
-        OnlineResults(query, failed = a == null && b == null, partial = (a == null) xor (b == null),
-            remaining = relevant).let { verifyPage(it) }
+        val responses = sources.awaitAll()
+        val relevant = responses.filterNotNull().flatten().distinctBy { it.key }
+            .map { it to SearchTerms.score(query, it.title, it.artist) }
+            .filter { it.second > 0 }.sortedByDescending { it.second }.map { it.first }
+        verifyPage(OnlineResults(query, failed = responses.all { it == null },
+            partial = responses.any { it == null }, remaining = relevant))
     }
 
     suspend fun verifyPage(results: OnlineResults): OnlineResults {
@@ -89,8 +98,8 @@ object OnlineCatalog {
         searchAudius(query, offset)
     }
 
-    private fun searchAudius(query: String, offset: Int = 0): List<OnlineTrack> {
-        val params = listOf("limit" to "40", "offset" to offset.toString(), "app_name" to "NORVA")
+    private fun searchAudius(query: String, offset: Int = 0, limit: Int = 40): List<OnlineTrack> {
+        val params = listOf("limit" to limit.toString(), "offset" to offset.toString(), "app_name" to "NORVA")
         val results = if (query.isBlank()) json("$API/tracks/trending", *params.toTypedArray())
             else json("$API/tracks/search", *(params + ("query" to query)).toTypedArray())
         val data = results.getJSONArray("data")
@@ -146,26 +155,7 @@ object OnlineCatalog {
 
     private fun https(value: String): String? = value.takeIf { Uri.parse(it).scheme == "https" }
 
-    private fun words(value: String) = value.lowercase(Locale.ROOT).replace('ё', 'е')
-        .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
-
-    private fun relevance(query: String, track: OnlineTrack): Int {
-        val q = words(query)
-        val title = words(track.title)
-        val artist = words(track.artist)
-        val all = "$title $artist".split(' ').toSet()
-        return when {
-            q.isEmpty() -> 0
-            title == q -> 110
-            artist == q -> 105
-            q == "$title $artist" || q == "$artist $title" -> 110
-            q.split(' ').all { it in all } -> 85
-            title.contains(q) || artist.contains(q) -> 70
-            else -> q.split(' ').count { it in all }.coerceAtMost(40)
-        }
-    }
-
-    private fun json(endpoint: String, vararg params: Pair<String, String>): JSONObject {
+    internal fun json(endpoint: String, vararg params: Pair<String, String>): JSONObject {
         val uri = Uri.parse(endpoint).buildUpon().apply {
             params.forEach { (key, value) -> appendQueryParameter(key, value) }
         }.build()
@@ -173,7 +163,7 @@ object OnlineCatalog {
             connectTimeout = 7_000
             readTimeout = 9_000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "NORVAMusic/3.1 (Android music player)")
+            setRequestProperty("User-Agent", "NORVAMusic/3.2 (Android music player)")
         }
         try {
             check(connection.responseCode == HttpURLConnection.HTTP_OK)

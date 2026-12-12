@@ -149,4 +149,19 @@ class EngineTest {
         assertFalse(truncated(220000, 219640))
         assertFalse(truncated(0, 90000))
     }
+    @Test fun russianAndLatinSearch() {
+        assertTrue("ne mogla ya" in SearchTerms.queries("Не могла я"))
+        assertTrue(SearchTerms.score("Не могла я", "Ne Mogla Ya", "Artist") > 0)
+        assertEquals(0, SearchTerms.score("Не могла я", "Здесь могла быть", "Artist"))
+        assertTrue(SearchTerms.score("Земфира", "Земфира - Жить в твоей голове cover", "Дарья") > 0)
+        assertTrue(SearchTerms.score("кино", "Группа крови", "КИНО") > 0)
+    }
+
+    @Test fun rankExactSongsAboveRemixes() {
+        val q = "The Weeknd – Blinding Lights"
+        assertTrue("Blinding Lights" in SearchTerms.queries(q))
+        assertTrue(SearchTerms.score(q,"Blinding Lights","The Weeknd") >
+            SearchTerms.score(q,"The Weeknd Blinding Lights Remix","DJ"))
+        assertEquals("cover", SearchTerms.variant("Last Christmas (Cover)"))
+    }
 }

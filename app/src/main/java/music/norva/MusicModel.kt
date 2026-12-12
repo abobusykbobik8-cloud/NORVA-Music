@@ -80,7 +80,7 @@ class MusicModel(private val app: Application) : AndroidViewModel(app) {
                         publish(player)
                     }
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                        val isOnline = player.currentMediaItem?.mediaId?.let { it.startsWith("audius:") || it.startsWith("commons:") } == true
+                        val isOnline = player.currentMediaItem?.mediaId?.let { it.startsWith("audius:") || it.startsWith("commons:") || it.startsWith("archive:") } == true
                         messages.tryEmit(if (isOnline) "Поток недоступен. Проверьте интернет или выберите другой трек."
                             else "Не удалось воспроизвести файл")
                     }
